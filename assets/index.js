@@ -764,6 +764,18 @@ async function detectCertificateTrust() {
 }
 
 /**
+ * The patched movi bundle is rebuilt from our fork, so unlike upstream's
+ * dist it changes between deployments. Its mtime is baked into a meta tag by
+ * bump-assets.sh and appended as ?v= below. The wasm is still the upstream
+ * release (unchanged by the fork) and stays unversioned; the glue resolves
+ * "movi.wasm" next to the script and drops the query string.
+ */
+function moviVersion() {
+  const $meta = document.querySelector('meta[name="movi-version"]');
+  return $meta ? $meta.content.trim() : "";
+}
+
+/**
  * Lazily load movi-player. The wasm url is derived from the script's own src,
  * so the injected script must keep the name "movi.js" next to "movi.wasm".
  * @returns {Promise<void>}
@@ -777,9 +789,10 @@ function loadMovi() {
     return moviLoadPromise;
   }
   const prefix = assetsPrefix();
+  const version = moviVersion();
   moviLoadPromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = prefix + MOVI_SCRIPT;
+    script.src = prefix + MOVI_SCRIPT + (version ? `?v=${encodeURIComponent(version)}` : "");
     script.async = true;
     script.onload = () => customElements.whenDefined(MOVI_ELEMENT).then(() => resolve(), reject);
     script.onerror = () => reject(new Error(`Failed to load ${script.src}`));

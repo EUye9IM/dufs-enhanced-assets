@@ -10,7 +10,7 @@ of them forward. Update this file in the same commit that changes the assets.
 | Component | Version | Origin |
 |---|---|---|
 | dufs (frontend assets) | **0.47.0** | https://github.com/sigoden/dufs (`assets/`) |
-| movi-player | **0.4.1** | https://registry.npmjs.org/movi-player (`dist/`) |
+| movi-player | **0.4.1 + fork `EUye9IM/movi-player` @ `01b7964`** | https://registry.npmjs.org/movi-player (`movi.wasm` + glue) and https://github.com/EUye9IM/movi-player (`movi.js`) |
 
 ## Local modifications to the dufs assets
 
@@ -36,6 +36,23 @@ Search for any of those symbols to find the current extent of the diff:
 ```bash
 grep -n "MEDIA_VIDEO_FORMATS\|MOVI_SCRIPT\|MOVI_ELEMENT\|TRUST_PROBE\|ICONS.play\|loadMovi\|assetsPrefix\|detectCertificateTrust\|mountVideoPlayer\|has-movi-player\|movi-hint\|dufs-assets-prefix" assets/index.*
 ```
+
+### Local modifications to movi-player
+
+`assets/movi.js` is built from https://github.com/EUye9IM/movi-player at the commit pinned in
+`build-movi.sh` (`01b7964eaeb2593e351071591fceed572a64d5bf`), based on v0.4.1. The patches are on
+branch `dufs/multi-cue`:
+
+| Change | Why |
+|---|---|
+| `CanvasRenderer`: keep `activeSubtitleCues[]`, render every covering cue | A bilingual track is two `Dialogue:` events at the same timestamp; only the most-centred one used to survive |
+| `setSubtitleCues()`: dedupe by `(start, text)` instead of start alone | Two languages sharing a start time replaced each other |
+| `MoviPlayer.startExternalSubtitles()`: render all covering external cues | It took only the first `findIndex` match |
+| `SubtitleDecoder`: serialize decode + read, drop packets from a closed track generation | The WASM context holds one `AVSubtitle`; back-to-back packets overwrote each other before the first was read |
+
+Only the TypeScript is patched. `assets/movi.js` is a fresh IIFE build; `assets/movi.wasm` and the
+Emscripten glue still come from the 0.4.1 npm tarball, byte for byte. The fork's TS stays under
+Apache-2.0; the FFmpeg inside the wasm stays LGPL-2.1-or-later (`LICENSE-LGPL-2.1.txt`).
 
 ### Files that exist only here (no upstream counterpart)
 
@@ -83,19 +100,21 @@ Watch out for these dufs internals when re-applying — the design depends on th
 
 ## movi-player files
 
-| File here | Upstream path | Size | SHA-256 |
+| File here | Source | Size | SHA-256 |
 |---|---|---|---|
-| `assets/movi.js` | `package/dist/element.slim.global.js` | 5 081 314 | `2da55c476a42fb3edd954eb31dbea5d99c0e02a3b3bda26a86c096e6ee027c1d` |
-| `assets/movi.wasm` | `package/dist/movi.wasm` | 5 647 290 | `a90da45449126b10b68ac2b816aa28b9ce43cd7d3e307e7201e0ebd73f92f530` |
+| `assets/movi.js` | fork `01b7964`, built `element.slim.global.js` | 5 083 970 | `dfbe24972f3a767add67ec627b752159aa029441d873e5ff9c5ffbc7710ae856` |
+| `assets/movi.wasm` | `package/dist/movi.wasm` (0.4.1) | 5 647 290 | `a90da45449126b10b68ac2b816aa28b9ce43cd7d3e307e7201e0ebd73f92f530` |
 
 npm tarball: `https://registry.npmjs.org/movi-player/-/movi-player-0.4.1.tgz`
 (`dist.shasum` of the 0.4.1 tarball: `b148a24a9072ff37e56537bd6db88d51c712f148`)
 
 Constraints that come from movi-player's own implementation:
 
-- `movi.wasm` must sit **next to** `movi.js`; the wasm URL is derived from
-  `document.currentScript.src`, so the injected script must be a real `<script src>`.
-  The file name of the JS does not matter, the `.wasm` name does.
+- `movi.wasm` must sit **next to** `movi.js`; the wasm URL is derived from the script's own
+  `src`, so the injected script must be a real `<script src>`. The JS name does not matter,
+  the `.wasm` name does.
+- `movi.js` is versioned through `<meta name="movi-version">` because it changes between
+  deployments; `movi.wasm` is unchanged and stays unversioned.
 - Only the `*.global.js` (IIFE) build is usable — this project has no bundler, so
   `import` / `require` builds are out.
 - Non-DRM playback renders through a `<canvas>` in the element's shadow root; there is no
@@ -104,8 +123,17 @@ Constraints that come from movi-player's own implementation:
 
 ## Updating movi-player
 
+The fork is the source of truth. Make the change there, push it, then pin the new commit here:
+
 ```bash
-./sync-movi.sh 0.4.2
-node --check assets/index.js     # unaffected, but cheap
-# serve and verify one HEVC-in-mkv and one MPEG-4-in-avi file still play + seek
+# 1. in ../movi-player: commit, push, note the full SHA
+# 2. update MOVI_REF in build-movi.sh (and this file)
+./build-movi.sh
+./bump-assets.sh                 # movi.js mtime -> meta tag in index.html
+node --check assets/index.js
+# 3. serve and verify: an HEVC-in-MKV, an MPEG-4-in-AVI, and a bilingual ASS file
+#    with two Dialogue events at the same timestamp
 ```
+
+To move the upstream base (wasm/glue), change `UPSTREAM_VERSION` and `WASM_SHA256` in
+`build-movi.sh`, then run the same steps.

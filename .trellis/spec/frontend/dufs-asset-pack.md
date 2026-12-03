@@ -12,9 +12,9 @@
 | Rule | Why |
 |---|---|
 | Never modify dufs Rust source | The whole value of this repo is that upgrading dufs means swapping a binary, not rebasing a fork. |
-| No build step: no `package.json`, no `node_modules`, no bundler, no TypeScript | dufs loads `index.html` / `index.js` / `index.css` verbatim. A build step would also break `git archive` / tarball deployment. |
+| No build step at serve time: no `package.json`, no `node_modules`, no bundler, no TypeScript on the deploy target | dufs loads `index.html` / `index.js` / `index.css` verbatim. `assets/movi.js` is prebuilt by `build-movi.sh` and committed; the deploy target never runs Node. |
 | Third-party libraries must be a `*.global.js` IIFE | There is no module loader. `import` / `require` builds cannot be used. |
-| Never hand-edit `assets/movi.js` / `assets/movi.wasm` | They must stay byte-identical to the upstream npm dist so a version bump is a plain diff. Use `sync-movi.sh`. |
+| Never hand-edit `assets/movi.js` / `assets/movi.wasm` | `movi.js` is built by `build-movi.sh` from the pinned fork; `movi.wasm` and the glue stay byte-identical to the upstream npm dist. |
 | Never hard-code the asset URL prefix | See §2. |
 | **Nothing private under `assets/`** | That directory is an HTTP namespace: every file in it is served under `/__dufs_v<ver>__/`. Certificates and the trust page are fine there (public keys); private keys, dumps, notes never are. `tls/` sits *next to* `assets/`, not inside it, and `scripts/gen-tls.sh` fails if a PEM private key appears under `assets/`. |
 | Only `assets/` is ever passed to `--assets` | Everything else (`scripts/`, `tls/`, docs, licences) must stay unservable by construction, not by discipline. |
@@ -41,7 +41,7 @@ The prefix is therefore handed to JS through a meta tag:
 ```js
 const $meta = document.querySelector('meta[name="dufs-assets-prefix"]');
 const prefix = $meta ? $meta.content : "";
-script.src = prefix + "movi.js";
+script.src = prefix + "movi.js" + (version ? `?v=${version}` : "");
 ```
 
 The prefix carries `Cache-Control: immutable` with a one-year max-age, and a dufs upgrade changes
@@ -80,13 +80,14 @@ like it did nothing.
 
 Rules:
 
-- **Run `./bump-assets.sh` after editing `assets/index.css` or `assets/index.js`, before
-  committing.** This is also written into `AGENTS.md` because forgetting it silently reproduces
-  the stale-cache bug — the change simply never arrives.
+- **Run `./bump-assets.sh` after editing `assets/index.css` / `assets/index.js` or rebuilding
+  `assets/movi.js`, before committing.** This is also written into `AGENTS.md` because forgetting
+  it silently reproduces the stale-cache bug — the change simply never arrives.
 - **One version per file.** Editing `index.js` must not invalidate a cached `index.css`.
 - **Never version `index.html` itself** (it is `no-cache`; a query there would only defeat the
-  mechanism) and **never version `movi.js` / `movi.wasm` / `favicon.ico` / `trust/*`** — they
-  change only on an upstream sync, and their long cache saves ~10 MB per visitor.
+  mechanism). **`movi.js` is versioned through the `movi-version` meta** because it is rebuilt from
+  our fork; **`movi.wasm` / `favicon.ico` / `trust/*` stay unversioned** — they change only on an
+  upstream sync, and their long cache saves ~10 MB per visitor.
 - **Keep using `__ASSETS_PREFIX__`** in those tags; a hard-coded prefix is still the #1 source of
   404s.
 - mtime is not a content hash: `touch` or re-extracting an archive bumps the version with no
@@ -357,8 +358,9 @@ Traps, all measured:
   document `mousemove`/`touchmove` path, so touch-drag seeking works even with all channels off
   (measured 25 % → 60 % of a 300 s file = 180.0 s). If the bar ever stops working, look there,
   not here.
-- **Never patch `movi.js` for this.** It is byte-identical to upstream (§10); the attribute is
-  the supported knob.
+- **Use the attribute; do not patch the seek code.** `movi.js` is a fork now (§10), but its seek
+  behavior is upstream's; `fastseek` is the supported knob. Re-check this section when the fork is
+  rebased.
 - Keys are ignored while an `INPUT`/`TEXTAREA`/`SELECT` has focus (guarded upstream): with an
   injected `<input>` focused, `→` left `currentTime` at 180.0.
 
@@ -423,7 +425,8 @@ Checklist per change:
 ## 10. Upstream bookkeeping
 
 `UPSTREAM.md` records the dufs and movi-player versions, the exact local diff against
-upstream `assets/`, and the sha256 of both movi files. Any change to either upstream must
-update that file in the same commit. The same applies to the files that exist only here:
+upstream `assets/`, the movi fork commit and patch list, and the sha256 of both movi files.
+`assets/movi.js` is built from the fork by `build-movi.sh`; the wasm and glue stay on the
+pinned npm release. Any change to either upstream must update that file in the same commit. The same applies to the files that exist only here:
 `scripts/gen-tls.sh` and `assets/trust/` are local additions with no upstream counterpart,
 and `UPSTREAM.md` lists them separately.

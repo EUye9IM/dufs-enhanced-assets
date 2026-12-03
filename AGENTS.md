@@ -26,14 +26,19 @@ dufs serves everything under `--assets` with `Cache-Control: public, max-age=315
 and ignores query strings, so a deployed `index.css` / `index.js` keeps running from cache until
 its URL changes. `assets/index.html` is `no-cache`, which is why it carries the version query.
 
-**After editing `assets/index.css` or `assets/index.js`, run `./bump-assets.sh` before committing.**
-It bakes each file's mtime into `assets/index.html` as `?v=<mtime>`. Forgetting it means the change
+**After editing `assets/index.css` or `assets/index.js`, or rebuilding `assets/movi.js`, run
+`./bump-assets.sh` before committing.**
+It bakes each file's mtime into `assets/index.html` as `?v=<mtime>` (or into the
+`movi-version` meta for `movi.js`). Forgetting it means the change
 silently does nothing in every browser that has visited before — no error, no hint, just the old
 code.
 
-Do not version `index.html`, `movi.js`, `movi.wasm`, `favicon.ico` or `trust/*`: they change only
-when syncing upstream, and their long cache is the point.
+`assets/movi.js` is built from our fork with `./build-movi.sh`; it is versioned through the
+`movi-version` meta that `bump-assets.sh` writes, because it changes between deployments. The wasm
+and Emscripten glue still come from the upstream 0.4.1 npm tarball and stay unversioned, as do
+`index.html`, `favicon.ico` and `trust/*`.
 
-dufs reads `index.html` **once, at startup** (`index.css` / `index.js` are per-request), so a bump
-only takes effect after `systemctl restart dufs` on the deploy target. A CSS/JS-only change needs
-no restart.
+dufs reads `index.html` **once, at startup** (`index.css` / `index.js` / `movi.js` are per-request),
+so a bump only takes effect after `systemctl restart dufs` on the deploy target. That includes a
+movi rebuild, whose new `movi-version` lives in `index.html`. A served file whose URL did not change
+is read per request, but browsers may still serve the cached copy.
