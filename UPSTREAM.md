@@ -10,7 +10,7 @@ of them forward. Update this file in the same commit that changes the assets.
 | Component | Version | Origin |
 |---|---|---|
 | dufs (frontend assets) | **0.47.0** | https://github.com/sigoden/dufs (`assets/`) |
-| movi-player | **0.4.1 + fork `EUye9IM/movi-player` @ `01b7964`** | https://registry.npmjs.org/movi-player (`movi.wasm` + glue) and https://github.com/EUye9IM/movi-player (`movi.js`) |
+| movi-player | **0.4.1 + fork `EUye9IM/movi-player` @ `1723dad`** | https://registry.npmjs.org/movi-player (`movi.wasm` + glue) and https://github.com/EUye9IM/movi-player (`movi.js`) |
 
 ## Local modifications to the dufs assets
 
@@ -40,7 +40,7 @@ grep -n "MEDIA_VIDEO_FORMATS\|MOVI_SCRIPT\|MOVI_ELEMENT\|TRUST_PROBE\|ICONS.play
 ### Local modifications to movi-player
 
 `assets/movi.js` is built from https://github.com/EUye9IM/movi-player at the commit pinned in
-`build-movi.sh` (`01b7964eaeb2593e351071591fceed572a64d5bf`), based on v0.4.1. The patches are on
+`build-movi.sh` (`1723dad50a3e3d2183966b26966657c26c6a6e40`), based on v0.4.1. The patches are on
 branch `dufs/multi-cue`:
 
 | Change | Why |
@@ -49,6 +49,7 @@ branch `dufs/multi-cue`:
 | `setSubtitleCues()`: dedupe by `(start, text)` instead of start alone | Two languages sharing a start time replaced each other |
 | `MoviPlayer.startExternalSubtitles()`: render all covering external cues | It took only the first `findIndex` match |
 | `SubtitleDecoder`: serialize decode + read, drop packets from a closed track generation | The WASM context holds one `AVSubtitle`; back-to-back packets overwrote each other before the first was read |
+| `subtitleCues`/`CanvasRenderer`: drop ASS vector-drawing cues | `\p1`/`\p4` typesetting paths were printed as text once every cue was rendered |
 
 Only the TypeScript is patched. `assets/movi.js` is a fresh IIFE build; `assets/movi.wasm` and the
 Emscripten glue still come from the 0.4.1 npm tarball, byte for byte. The fork's TS stays under
@@ -102,7 +103,7 @@ Watch out for these dufs internals when re-applying — the design depends on th
 
 | File here | Source | Size | SHA-256 |
 |---|---|---|---|
-| `assets/movi.js` | fork `01b7964`, built `element.slim.global.js` | 5 083 970 | `dfbe24972f3a767add67ec627b752159aa029441d873e5ff9c5ffbc7710ae856` |
+| `assets/movi.js` | fork `1723dad`, built `element.slim.global.js` | 5 084 289 | `d0516911ff82e4b6303ce7bd992e0dc9cdad2298a4a21c749531f29937c33020` |
 | `assets/movi.wasm` | `package/dist/movi.wasm` (0.4.1) | 5 647 290 | `a90da45449126b10b68ac2b816aa28b9ce43cd7d3e307e7201e0ebd73f92f530` |
 
 npm tarball: `https://registry.npmjs.org/movi-player/-/movi-player-0.4.1.tgz`
