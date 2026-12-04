@@ -10,7 +10,7 @@ of them forward. Update this file in the same commit that changes the assets.
 | Component | Version | Origin |
 |---|---|---|
 | dufs (frontend assets) | **0.47.0** | https://github.com/sigoden/dufs (`assets/`) |
-| movi-player | **0.4.1 + fork `EUye9IM/movi-player` @ `1723dad`** | https://registry.npmjs.org/movi-player (`movi.wasm` + glue) and https://github.com/EUye9IM/movi-player (`movi.js`) |
+| movi-player | **0.4.1 + fork `EUye9IM/movi-player` @ `d0eba7b`** | https://registry.npmjs.org/movi-player (`movi.wasm` + glue) and https://github.com/EUye9IM/movi-player (`movi.js`) |
 
 ## Local modifications to the dufs assets
 
@@ -40,7 +40,7 @@ grep -n "MEDIA_VIDEO_FORMATS\|MOVI_SCRIPT\|MOVI_ELEMENT\|TRUST_PROBE\|ICONS.play
 ### Local modifications to movi-player
 
 `assets/movi.js` is built from https://github.com/EUye9IM/movi-player at the commit pinned in
-`build-movi.sh` (`1723dad50a3e3d2183966b26966657c26c6a6e40`), based on v0.4.1. The patches are on
+`build-movi.sh` (`d0eba7bff5d6cce6ce119a8bddc036a9d256c5ba`), based on v0.4.1. The patches are on
 branch `dufs/multi-cue`:
 
 | Change | Why |
@@ -50,6 +50,7 @@ branch `dufs/multi-cue`:
 | `MoviPlayer.startExternalSubtitles()`: render all covering external cues | It took only the first `findIndex` match |
 | `SubtitleDecoder`: serialize decode + read, drop packets from a closed track generation | The WASM context holds one `AVSubtitle`; back-to-back packets overwrote each other before the first was read |
 | `subtitleCues`/`CanvasRenderer`: drop ASS vector-drawing cues | `\p1`/`\p4` typesetting paths were printed as text once every cue was rendered |
+| 0.4.2 `dcc07a3` cherry-pick: host `SubtitleRenderer` overlay ownership | The element handed the renderer over before the overlay existed, so `mount()` never ran and the text path hid/cleared it |
 
 Only the TypeScript is patched. `assets/movi.js` is a fresh IIFE build; `assets/movi.wasm` and the
 Emscripten glue still come from the 0.4.1 npm tarball, byte for byte. The fork's TS stays under
@@ -103,7 +104,7 @@ Watch out for these dufs internals when re-applying — the design depends on th
 
 | File here | Source | Size | SHA-256 |
 |---|---|---|---|
-| `assets/movi.js` | fork `1723dad`, built `element.slim.global.js` | 5 084 289 | `d0516911ff82e4b6303ce7bd992e0dc9cdad2298a4a21c749531f29937c33020` |
+| `assets/movi.js` | fork `d0eba7b`, built `element.slim.global.js` | 5 086 020 | `2337ce4eecda50f3a567a93af936d0f2142d6f75901f33c1f961e7f9e9436ae6` |
 | `assets/movi.wasm` | `package/dist/movi.wasm` (0.4.1) | 5 647 290 | `a90da45449126b10b68ac2b816aa28b9ce43cd7d3e307e7201e0ebd73f92f530` |
 
 npm tarball: `https://registry.npmjs.org/movi-player/-/movi-player-0.4.1.tgz`
@@ -122,6 +123,25 @@ Constraints that come from movi-player's own implementation:
   "use the browser decoder instead" switch.
 - The element loads Inter from Google Fonts via `@import` inside its shadow root.
 
+## jassub (ASS/SSA rendering)
+
+`assets/jassub/2.5.38/` redistributes **jassub 2.5.38** (libass + FreeType + HarfBuzz etc.
+compiled to WASM), bundled for the no-build page:
+
+| File | Source | Notes |
+|---|---|---|
+| `jassub.bundle.js` | esbuild bundle of `jassub/dist/jassub.js` | main thread entry |
+| `worker/worker.bundle.js` | esbuild bundle of `jassub/dist/worker/worker.js` | module worker |
+| `wasm/*` | `jassub/dist/wasm/*` | unmodified Emscripten glue + `.wasm` |
+| `default.woff2` | `jassub/dist/default.woff2` | jassub's default font |
+| `LICENSE` | `jassub/LICENSE` | LGPL-2.1-or-later and others |
+
+`bridge.js` (hand-written) implements movi's `SubtitleRenderer` hook: it extracts the media's
+embedded fonts from Matroska attachments over HTTP Range, feeds ASS packets to libass, and drives
+`manualRender()`. It is only loaded when an ASS/SSA track is selected; SRT/VTT stay on the
+built-in text renderer. Rebuild with `./build-jassub.sh 2.5.38`; bump `JASSUB_DIR` in
+`assets/index.js` when the version changes (the directory is the cache key).
+
 ## Updating movi-player
 
 The fork is the source of truth. Make the change there, push it, then pin the new commit here:
@@ -138,3 +158,7 @@ node --check assets/index.js
 
 To move the upstream base (wasm/glue), change `UPSTREAM_VERSION` and `WASM_SHA256` in
 `build-movi.sh`, then run the same steps.
+
+For jassub, run `./build-jassub.sh <version>`, copy `bridge.js` into the new version
+directory, and update `JASSUB_DIR` in `assets/index.js`. The assets are lazily imported, so
+only ASS/SSA viewer pages pay for them.

@@ -5847,6 +5847,7 @@ var Movi = function(A) {
     _subtitleRerenderRafId = null;
     subtitleCues = [];
     subtitleOverlay = null;
+    _hostSubtitleOwned = false;
     getSubtitleOverlay() {
       return this.subtitleOverlay;
     }
@@ -6715,6 +6716,15 @@ var Movi = function(A) {
     setSubtitleOverlay(A2) {
       this.subtitleOverlay = A2, B.debug(jA, "Subtitle overlay " + (A2 ? "set" : "cleared"));
     }
+    setHostSubtitleOwned(A2) {
+      this._hostSubtitleOwned !== A2 ? (this._hostSubtitleOwned = A2, this.activeSubtitleCue = null, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this.subtitleOverlay && (this.subtitleOverlay.innerHTML = "", A2 ? this.layoutHostSubtitleOverlay() : this.subtitleOverlay.style.display = "none")) : A2 && this.layoutHostSubtitleOverlay();
+    }
+    layoutHostSubtitleOverlay() {
+      const A2 = this.subtitleOverlay;
+      if (!A2) return;
+      const I2 = this.canvas instanceof HTMLCanvasElement ? this.canvas : null, g2 = I2?.getBoundingClientRect(), C2 = g2?.width || this.width, B2 = g2?.height || this.height, Q2 = ((this.rotation ?? 0) % 360 + 360) % 360, E2 = 90 === Q2 || 270 === Q2, t2 = E2 ? B2 : C2, s2 = E2 ? C2 : B2;
+      A2.style.position = "absolute", A2.style.right = "auto", A2.style.bottom = "auto", A2.style.width = `${t2}px`, A2.style.height = `${s2}px`, A2.style.left = (C2 - t2) / 2 + "px", A2.style.top = (B2 - s2) / 2 + "px", A2.style.margin = "0", A2.style.padding = "0", A2.style.transformOrigin = "center center", A2.style.transform = Q2 ? `rotate(${Q2}deg)` : "none", A2.style.boxSizing = "border-box", A2.style.display = "block", A2.style.pointerEvents = "none";
+    }
     setSubtitleFormat(A2) {
       this.subtitleOverlay && this.subtitleOverlay.classList.toggle("movi-subtitle-format-vtt", "vtt" === A2);
     }
@@ -6814,7 +6824,7 @@ var Movi = function(A) {
       }
     }
     clearSubtitles() {
-      this.subtitleCues = [], this.activeSubtitleCue = null, this.activeSubtitleCues = [], this.externalSubtitleCuesActive = false, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this._lastImageCueKey = "", this._lastImageDataUrl = "", this.subtitleOverlay && (this.subtitleOverlay.innerHTML = "");
+      this.subtitleCues = [], this.activeSubtitleCue = null, this.activeSubtitleCues = [], this.externalSubtitleCuesActive = false, this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0, this._lastImageCueKey = "", this._lastImageDataUrl = "", this.subtitleOverlay && !this._hostSubtitleOwned && (this.subtitleOverlay.innerHTML = "");
     }
     static computeSubtitleBottomPadding(A2) {
       return !Number.isFinite(A2) || A2 <= 0 ? 24 : Math.max(Math.min(80, 0.08 * A2), 24);
@@ -6879,7 +6889,9 @@ var Movi = function(A) {
       this.activeSubtitleCue = null, this.activeSubtitleCues = [];
     }
     renderSubtitles() {
-      const A2 = this.rotation % 180 != 0, I2 = A2 ? this.height : this.width, g2 = A2 ? this.width : this.height, C2 = this.activeSubtitleCues.length > 0 ? this.activeSubtitleCues : this.activeSubtitleCue ? [this.activeSubtitleCue] : [];
+      const A2 = this.rotation % 180 != 0, I2 = A2 ? this.height : this.width, g2 = A2 ? this.width : this.height;
+      if (this._hostSubtitleOwned) return void this.layoutHostSubtitleOverlay();
+      const C2 = this.activeSubtitleCues.length > 0 ? this.activeSubtitleCues : this.activeSubtitleCue ? [this.activeSubtitleCue] : [];
       if (0 === C2.length) return void (this.subtitleOverlay && ("" !== this._lastRenderedSubtitleKey && (this.subtitleOverlay.textContent = "", this.subtitleOverlay.innerHTML = "", this._lastRenderedSubtitleKey = "", this._lastRenderedSubtitlePlain = "", this._lastSubtitleLineCount = 0), this.subtitleOverlay.style.display = "none"));
       let B2 = this.activeSubtitleCue ?? C2[0];
       B2.text || B2.image || (B2 = C2.find((A3) => !!A3.text) ?? B2);
@@ -67059,7 +67071,7 @@ Schedule: ${Q2.map((A4) => $i(A4))} pos: ${this.timelinePos}`), t2.length && thi
       return !(!this.videoRenderer || !this.videoRenderer.isHDRSupported) && this.videoRenderer.isHDRSupported();
     }
     setSubtitleOverlay(A2) {
-      this.videoRenderer && this.videoRenderer.setSubtitleOverlay(A2);
+      this.videoRenderer && (this.videoRenderer.setSubtitleOverlay(A2), this._customSubtitleRenderer && (this.videoRenderer.setHostSubtitleOwned(true), this._mountCustomSubtitleRenderer()));
     }
     getSubtitleReserve() {
       return this.videoRenderer?.subtitleReservePx() ?? 0;
@@ -67569,17 +67581,20 @@ Schedule: ${Q2.map((A4) => $i(A4))} pos: ${this.timelinePos}`), t2.length && thi
       return this.videoRenderer ? this.videoRenderer.getSubtitleDelay() : 0;
     }
     setSubtitleRenderer(A2) {
-      if (this._customSubtitleRenderer !== A2 && (this._customSubtitleRenderer = A2, this._stopSubtitleRenderLoop(), this.videoRenderer?.setSubtitleCues([]), A2)) {
-        const I2 = this.videoRenderer?.getSubtitleOverlay?.() ?? null;
-        if (I2 && A2.mount) try {
-          A2.mount(I2);
-        } catch {
-        }
+      if (this._customSubtitleRenderer !== A2 && (this._customSubtitleRenderer = A2, this._stopSubtitleRenderLoop(), this.videoRenderer?.setSubtitleCues([]), this.videoRenderer?.setHostSubtitleOwned(!!A2), A2)) {
+        this._mountCustomSubtitleRenderer();
         try {
           A2.setDelay(this._subtitleDelaySec);
         } catch {
         }
         this._configureCustomSubtitleRenderer(), this._startSubtitleRenderLoop();
+      }
+    }
+    _mountCustomSubtitleRenderer() {
+      const A2 = this._customSubtitleRenderer, I2 = this.videoRenderer?.getSubtitleOverlay?.() ?? null;
+      if (A2 && I2 && A2.mount) try {
+        A2.mount(I2);
+      } catch {
       }
     }
     async _configureCustomSubtitleRenderer() {

@@ -13,7 +13,7 @@ set -euo pipefail
 
 # The fork commit this pack is built from. Bump it after changing the fork.
 MOVI_REPO="${MOVI_REPO:-https://github.com/EUye9IM/movi-player.git}"
-MOVI_REF="${MOVI_REF:-1723dad50a3e3d2183966b26966657c26c6a6e40}"
+MOVI_REF="${MOVI_REF:-d0eba7bff5d6cce6ce119a8bddc036a9d256c5ba}"
 
 # The npm release the wasm + glue are taken from. Must match UPSTREAM.md.
 UPSTREAM_VERSION="${1:-${MOVI_VERSION:-0.4.1}}"

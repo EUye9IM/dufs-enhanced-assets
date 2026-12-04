@@ -24,7 +24,11 @@ movi-player for video files.
 
 ## 2. movi-player — Apache-2.0
 
-`movi.js` is an unmodified copy of `movi-player@0.4.1` `dist/element.slim.global.js`.
+`movi.js` is built from https://github.com/EUye9IM/movi-player at the commit pinned in
+`build-movi.sh`, based on `movi-player@0.4.1`. The TypeScript is modified: multi-cue subtitle
+rendering, a `(start, text)` cue key, all covering external cues, a serialized subtitle decoder,
+ASS vector-drawing filtering, and the 0.4.2 host-renderer overlay fix. See `UPSTREAM.md` for the
+exact patch list.
 
 ```
 movi-player — https://github.com/mrujjwalg/movi-player — https://moviplayer.com
@@ -62,7 +66,28 @@ If you only run this locally for yourself, none of the distribution obligations 
 triggered — but do not delete this file, since it documents where the binaries came from
 and how to rebuild them.
 
-## 4. Not redistributed here
+## 4. jassub — LGPL-2.1-or-later (and others)
+
+`assets/jassub/2.5.38/` redistributes **jassub 2.5.38**:
+`jassub.bundle.js` and `worker/worker.bundle.js` are esbuild bundles of its dist; the
+`wasm/` glue and binaries and `default.woff2` are unmodified package files. jassub is a
+JavaScript wrapper around [libass](https://github.com/libass/libass), built with FreeType,
+HarfBuzz, fribidi and other libraries. The package's licence text ships at
+`assets/jassub/2.5.38/LICENSE`.
+
+```
+jassub — https://github.com/ThaUnknown/jassub
+Licensed under LGPL-2.1-or-later and the licences of its dependencies
+(FTL OR GPL-2.0-or-later; MIT; MIT-Modern-Variant; ISC; NTP; Zlib; BSL-1.0)
+```
+
+Sources: https://github.com/ThaUnknown/jassub (tag `v2.5.38`), https://github.com/libass/libass,
+https://gitlab.freedesktop.org/freetype/freetype, https://github.com/harfbuzz/harfbuzz.
+The LGPL-2.1 text is `LICENSE-LGPL-2.1.txt`. jassub is loaded only when an ASS/SSA track is
+selected; the files are served from the versioned directory above so recipients can replace
+them.
+
+## 5. Not redistributed here
 
 movi-player bundles `dashjs`, `hls.js` and `shaka-player` code inside `movi.js`
 (Apache-2.0 / BSD-3-Clause); their notices are part of the upstream package. This

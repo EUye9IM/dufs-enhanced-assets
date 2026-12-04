@@ -68,6 +68,8 @@ const MEDIA_FORMATS = [...MEDIA_VIDEO_FORMATS, ...MEDIA_AUDIO_FORMATS];
 
 const MOVI_SCRIPT = "movi.js";
 const MOVI_ELEMENT = "movi-player";
+// Versioned directory under assets/ that holds jassub + its wasm/worker.
+const JASSUB_DIR = "jassub/2.5.38/";
 const TRUST_PROBE = "trust/probe-sw.js";
 
 const MAX_SUBPATHS_COUNT = 1000;
@@ -802,6 +804,69 @@ function loadMovi() {
 }
 
 /**
+ * jassub (libass) is the only way to render ASS positioning, typesetting and
+ * effects; the built-in text overlay keeps the text but loses all of that.
+ * Loaded lazily, and only for ASS/SSA tracks.
+ *
+ * The bridge module extracts the media's embedded fonts over HTTP Range and
+ * implements movi's SubtitleRenderer hook. If anything fails we clear the
+ * custom renderer so the built-in text path takes over.
+ * @param {HTMLElement} $player
+ * @param {string} url File url without the query string
+ */
+let jassubBridgePromise = null;
+function loadJassubBridge() {
+  if (!jassubBridgePromise) {
+    jassubBridgePromise = import(assetsPrefix() + JASSUB_DIR + "bridge.js");
+  }
+  return jassubBridgePromise;
+}
+
+function setupAssSubtitles($player, url) {
+  let renderer = null;
+  let disabled = false;
+  let syncing = false;
+
+  const fallback = () => {
+    disabled = true;
+    const p = $player.player;
+    const active = p?.trackManager?.getActiveSubtitleTrack?.();
+    p?.setSubtitleRenderer?.(null);
+    if (active && active.id != null) {
+      Promise.resolve(p?.selectSubtitleTrack?.(active.id)).catch(() => { });
+    }
+  };
+
+  const sync = async () => {
+    const p = $player.player;
+    if (!p || !p.setSubtitleRenderer || disabled || syncing) return;
+    const track = p.trackManager?.getActiveSubtitleTrack?.();
+    if (!track || !/^(ass|ssa)$/i.test(track.codec || "")) {
+      p.setSubtitleRenderer(null);
+      return;
+    }
+    syncing = true;
+    try {
+      if (!renderer) {
+        const bridge = await loadJassubBridge();
+        renderer = bridge.createAssRenderer({ mediaUrl: url, onFallback: fallback });
+      }
+      p.setSubtitleRenderer(renderer);
+    } catch (err) {
+      console.warn("jassub is unavailable; keeping the text renderer", err);
+      disabled = true;
+      p.setSubtitleRenderer?.(null);
+    } finally {
+      syncing = false;
+    }
+  };
+
+  $player.addEventListener("subtitletrackchange", () => { void sync(); });
+  $player.addEventListener("loadeddata", () => { void sync(); }, { once: true });
+  void sync();
+}
+
+/**
  * Mount movi-player on the viewer page, degrading to a message on failure.
  * @param {string} url File url without the query string
  * @param {Element} $slot Placeholder element for status text
@@ -837,6 +902,7 @@ async function mountVideoPlayer(url, $slot) {
   $slot.insertAdjacentElement("afterend", $player);
   $slot.classList.add("hidden");
   document.body.classList.add("has-movi-player");
+  setupAssSubtitles($player, url);
 
   detectCertificateTrust().then((trust) => {
     if (trust !== "untrusted") {

@@ -38,6 +38,10 @@ code.
 and Emscripten glue still come from the upstream 0.4.1 npm tarball and stay unversioned, as do
 `index.html`, `favicon.ico` and `trust/*`.
 
+`assets/jassub/<version>/` is a versioned third-party directory (jassub/libass) loaded lazily for
+ASS/SSA tracks. Its path is the cache key: bump `JASSUB_DIR` in `assets/index.js` when rebuilding
+it with `./build-jassub.sh`. Never edit the generated bundles by hand; `bridge.js` is ours.
+
 dufs reads `index.html` **once, at startup** (`index.css` / `index.js` / `movi.js` are per-request),
 so a bump only takes effect after `systemctl restart dufs` on the deploy target. That includes a
 movi rebuild, whose new `movi-version` lives in `index.html`. A served file whose URL did not change

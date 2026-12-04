@@ -12,8 +12,8 @@
 | Rule | Why |
 |---|---|
 | Never modify dufs Rust source | The whole value of this repo is that upgrading dufs means swapping a binary, not rebasing a fork. |
-| No build step at serve time: no `package.json`, no `node_modules`, no bundler, no TypeScript on the deploy target | dufs loads `index.html` / `index.js` / `index.css` verbatim. `assets/movi.js` is prebuilt by `build-movi.sh` and committed; the deploy target never runs Node. |
-| Third-party libraries must be a `*.global.js` IIFE | There is no module loader. `import` / `require` builds cannot be used. |
+| No build step at serve time: no `package.json`, no `node_modules`, no bundler, no TypeScript on the deploy target | dufs loads `index.html` / `index.js` / `index.css` verbatim. `assets/movi.js` and `assets/jassub/` are prebuilt by `build-movi.sh` / `build-jassub.sh` and committed; the deploy target never runs Node. |
+| Third-party browser libraries must load without a bundler | Either a `*.global.js` IIFE (movi) or an ESM module loaded with dynamic `import()` (jassub). `require` builds cannot be used. |
 | Never hand-edit `assets/movi.js` / `assets/movi.wasm` | `movi.js` is built by `build-movi.sh` from the pinned fork; `movi.wasm` and the glue stay byte-identical to the upstream npm dist. |
 | Never hard-code the asset URL prefix | See §2. |
 | **Nothing private under `assets/`** | That directory is an HTTP namespace: every file in it is served under `/__dufs_v<ver>__/`. Certificates and the trust page are fine there (public keys); private keys, dumps, notes never are. `tls/` sits *next to* `assets/`, not inside it, and `scripts/gen-tls.sh` fails if a PEM private key appears under `assets/`. |
@@ -88,6 +88,9 @@ Rules:
   mechanism). **`movi.js` is versioned through the `movi-version` meta** because it is rebuilt from
   our fork; **`movi.wasm` / `favicon.ico` / `trust/*` stay unversioned** — they change only on an
   upstream sync, and their long cache saves ~10 MB per visitor.
+- **jassub is versioned by directory** (`assets/jassub/2.5.38/`), not by query. Bumping the
+  version changes the path, which is the cache key; update `JASSUB_DIR` in `assets/index.js` in
+  the same commit. It is lazily imported only when an ASS/SSA track is selected.
 - **Keep using `__ASSETS_PREFIX__`** in those tags; a hard-coded prefix is still the #1 source of
   404s.
 - mtime is not a content hash: `touch` or re-extracting an archive bumps the version with no
@@ -368,6 +371,11 @@ Traps, all measured:
 
 - Load heavy third-party assets **lazily**, only on the page that needs them. The
   directory page must stay byte-identical to upstream.
+- **ASS/SSA subtitles use jassub** through movi's `SubtitleRenderer` hook (see §10). The
+  bridge extracts the media's embedded fonts over HTTP Range, feeds libass the ASS header and
+  packets, and drives `manualRender()`. SRT/VTT stay on the built-in text renderer. If jassub
+  or font extraction fails, clear the custom renderer so the text path takes over — never a
+  blank page.
 - Keep the loader idempotent with a module-level promise, and provide an `onerror`
   path that degrades to a readable message — never a blank page.
 - Custom elements must survive `:not(:defined)` (hide them until upgraded).
@@ -424,9 +432,10 @@ Checklist per change:
 
 ## 10. Upstream bookkeeping
 
-`UPSTREAM.md` records the dufs and movi-player versions, the exact local diff against
+`UPSTREAM.md` records the dufs, movi-player and jassub versions, the exact local diff against
 upstream `assets/`, the movi fork commit and patch list, and the sha256 of both movi files.
 `assets/movi.js` is built from the fork by `build-movi.sh`; the wasm and glue stay on the
-pinned npm release. Any change to either upstream must update that file in the same commit. The same applies to the files that exist only here:
+pinned npm release. `assets/jassub/<version>/` is built by `build-jassub.sh`. Any change to
+either upstream must update that file in the same commit. The same applies to the files that exist only here:
 `scripts/gen-tls.sh` and `assets/trust/` are local additions with no upstream counterpart,
 and `UPSTREAM.md` lists them separately.
