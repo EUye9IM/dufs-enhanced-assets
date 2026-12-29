@@ -6,7 +6,8 @@
 - A static copy of `dist/` — either from a GitHub Release archive or built with
   `bun install && bun run build`.
 - Clients running `?view` need access to `cdn.jsdelivr.net` because Video.js is loaded from
-  the CDN. The directory list page works without it.
+  the CDN. The directory list page works without it. See [player.md](player.md) for the
+  Matroska remux pipeline and its codec/subtitle limits.
 
 ## Using a release artifact
 
@@ -19,6 +20,7 @@ directory must contain `index.html` at its root:
   index.html
   favicon.ico
   assets/
+  libav/<libav-version>/
 ```
 
 Run dufs with that directory passed to `--assets`:
@@ -66,9 +68,9 @@ path.
 
 ## HTTPS
 
-This build uses browser-native media playback through Video.js, so HTTPS is not required for
-playback and there is no certificate-trust page. Serve over HTTPS if you need transport privacy
-or expose dufs outside a trusted network; WebCodecs is not used here.
+This build uses browser-native media playback through Video.js and MSE, so HTTPS is not
+required for playback and there is no certificate-trust page. Serve over HTTPS if you need
+transport privacy or expose dufs outside a trusted network; WebCodecs is not used here.
 
 ## CDN and offline use
 

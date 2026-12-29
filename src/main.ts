@@ -1,3 +1,5 @@
+import { startMatroskaPlayback } from "./remuxPlayer.ts";
+
 interface PathItem {
   path_type: "Dir" | "SymlinkDir" | "File" | "SymlinkFile";
   name: string;
@@ -222,7 +224,7 @@ function loadVideoJs(isAudio: boolean): Promise<void> {
   return promise;
 }
 
-function createVideoJsPlayer(url: string, isAudio: boolean): HTMLElement {
+function createVideoJsPlayer(url: string | null, isAudio: boolean): { $player: HTMLElement; $media: HTMLMediaElement } {
   const $player = document.createElement(isAudio ? "audio-player" : "video-player");
   $player.className = `media-player ${isAudio ? "audio" : "video"}`;
 
@@ -230,10 +232,10 @@ function createVideoJsPlayer(url: string, isAudio: boolean): HTMLElement {
   $skin.className = "media-skin";
 
   const $media = document.createElement(isAudio ? "audio" : "video") as HTMLMediaElement;
-  $media.setAttribute("src", url);
+  if (url) $media.setAttribute("src", url);
   $media.setAttribute("playsinline", "");
   $media.setAttribute("preload", "metadata");
-  if (!isAudio) {
+  if (!isAudio && url) {
     const $fallback = document.createElement("a");
     $fallback.href = url;
     $fallback.textContent = "Open the file directly";
@@ -242,7 +244,7 @@ function createVideoJsPlayer(url: string, isAudio: boolean): HTMLElement {
 
   $skin.append($media);
   $player.append($skin);
-  return $player;
+  return { $player, $media };
 }
 
 async function renderView(data: DufsData): Promise<void> {
@@ -287,8 +289,10 @@ async function renderView(data: DufsData): Promise<void> {
     return;
   }
 
-  $status.remove();
-  $view.append(createVideoJsPlayer(url, isAudio));
+  const isMatroska = ext === ".mkv" || ext === ".mka";
+  const { $player, $media } = createVideoJsPlayer(isMatroska ? null : url, isAudio);
+  if (!isMatroska) $status.remove();
+  $view.append($player);
 
   const $hint = document.createElement("p");
   $hint.className = "hint";
@@ -298,6 +302,22 @@ async function renderView(data: DufsData): Promise<void> {
   $download.textContent = "Download the file";
   $hint.append($download, ".");
   $view.append($hint);
+
+  if (isMatroska) {
+    const setStatus = (text: string | null) => {
+      if (text === null) {
+        $status.classList.add("hidden");
+        return;
+      }
+      $status.classList.remove("hidden");
+      $status.replaceChildren(document.createTextNode(text));
+    };
+    void startMatroskaPlayback($media, url, { onStatus: setStatus }).catch((err) => {
+      console.error(err);
+      setStatus(`Cannot play this Matroska file: ${err instanceof Error ? err.message : String(err)}. `);
+      $status.append($download.cloneNode(true));
+    });
+  }
 }
 
 function renderUnsupported(data: DufsData): void {

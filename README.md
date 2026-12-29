@@ -8,10 +8,16 @@ It replaces dufs's embedded frontend with:
 - a simple read-only file list (folders, files, size, modified time),
 - a **▶ Play** button on media rows that opens `<file>?view`,
 - a `?view` player page using the default Video.js video or audio UI.
+  Matroska files (`.mkv`/`.mka`) are demuxed and remuxed in the browser with
+  libav.js into fragmented MP4 and played through MSE; subtitle text is
+  extracted into native `VTTCue`/`TextTrack` cues.
 
 This branch deliberately drops movi-player, jassub, TLS trust pages, and all write actions
-(upload / delete / move / edit). Playback is whatever the browser's native media engine and
-Video.js can handle; unsupported containers/codecs show Video.js's error dialog.
+(upload / delete / move / edit). Browser-native media plays directly; `.mkv`/`.mka` goes through
+the libav.js → fragmented MP4 → MSE path described in [docs/player.md](docs/player.md). Codec
+support is still bounded by what the browser's media pipeline/MSE supports (H.264 + AAC is the
+tested path). Subtitle text tracks are extracted separately; ASS positioning and bitmap
+subtitles are not rendered. HTTPS is not required for playback.
 
 ## Build
 
@@ -30,6 +36,7 @@ dist/
   favicon.ico
   assets/main-<hash>.js
   assets/style-<hash>.css
+  libav/<libav-version>/
 ```
 
 Bun is configured to use `https://registry.npmmirror.com` in `~/.bunfig.toml`; `bun.lock`

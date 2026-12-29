@@ -36,6 +36,10 @@ body {
   margin: 0;
 }
 
+.hidden {
+  display: none !important;
+}
+
 a {
   color: var(--accent);
 }
