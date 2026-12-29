@@ -277,8 +277,8 @@ sudo update-ca-certificates</pre>
   <h2>If you would rather not install anything</h2>
   <p>
     Use <code>http://localhost</code> instead of a LAN IP —
-    <code>ssh -L 24601:localhost:24601 user@server</code> and open
-    <code>http://localhost:24601</code>. A loopback origin is already a secure context, so
+    <code>ssh -L &lt;local-port&gt;:localhost:&lt;port&gt; user@server</code> and open
+    <code>http://localhost:&lt;local-port&gt;</code>. A loopback origin is already a secure context, so
     hardware decoding works with no certificate at all. It only helps for the machine holding
     the tunnel, though.
   </p>

@@ -81,7 +81,7 @@ diff -u /tmp/up/index.js assets/index.js
 
 # 3. Re-apply the table above, then verify:
 node --check assets/index.js
-dufs /tmp/dufs-fixtures --assets "$PWD/assets" --bind 127.0.0.1 --port 5000
+dufs /tmp/dufs-fixtures --assets "$PWD/assets" --bind 127.0.0.1 --port <port>
 #    - <meta name="dufs-assets-prefix"> renders as /__dufs_v<version>__/
 #    - video rows show ▶, text rows do not, no duplicate "View file" icon
 #    - /__dufs_v<version>__/movi.wasm returns 200 application/wasm

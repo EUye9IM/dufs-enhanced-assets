@@ -2,7 +2,7 @@
 # Mint the TLS material dufs needs for a secure context on a home LAN.
 #
 #   ./scripts/gen-tls.sh              # create CA if missing, (re)issue the server cert
-#   ./scripts/gen-tls.sh --host 192.168.1.100 --host nas.local
+#   ./scripts/gen-tls.sh --host <ip> --host <name>
 #   ./scripts/gen-tls.sh --verify     # only re-run the sanity checks
 #
 # Why a private CA instead of a single self-signed certificate: a server certificate's SAN
@@ -154,7 +154,7 @@ EOF
   printf '%s' "$out"
 }
 
-# OpenSSL prints SAN entries as "IP Address:1.2.3.4" while our input uses "IP:1.2.3.4",
+# OpenSSL prints SAN entries as "IP Address:<addr>" while our input uses "IP:<addr>",
 # and it prints IPv6 in expanded form. Canonicalise both before comparing sets, so a
 # no-op re-run really is a no-op.
 normalize_san() {
@@ -479,10 +479,10 @@ cat <<EOF
 ==> Serve
     dufs /srv/files --assets "$REPO_DIR/assets" \\
       --tls-cert "$LEAF_CRT" --tls-key "$LEAF_KEY" \\
-      --bind 0.0.0.0 --port 24601
+      --port <port>
 
 ==> Trust (once per device)
-    https://$lan:24601/__dufs_v<dufs-version>__/trust/index.html
+    https://$lan:<port>/__dufs_v<dufs-version>__/trust/index.html
     Everything is downloadable from there; no file has to be copied between devices.
     Linux    sudo cp ca.crt /usr/local/share/ca-certificates/dufs-lan.crt && sudo update-ca-certificates
     macOS    sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.crt

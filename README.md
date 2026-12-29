@@ -129,9 +129,10 @@ full-screen for a canvas-based player.
 This matters more than any other setting here, so it is not buried under known issues.
 
 **WebCodecs (`VideoDecoder` / `AudioDecoder`) is only exposed in a secure context.** Browsers
-treat `https://…` and `http://localhost` as secure, but **not** `http://192.168.1.100:24601`.
-On a plain-HTTP LAN origin `typeof VideoDecoder === "undefined"`, so movi-player cannot use
-hardware decoding and falls back to ffmpeg-wasm software decoding **on the main thread**.
+treat `https://…` and `http://localhost` as secure, but **not** a plain-HTTP LAN origin such as
+`http://<lan-ip>:<port>`. On a plain-HTTP LAN origin `typeof VideoDecoder === "undefined"`, so
+movi-player cannot use hardware decoding and falls back to ffmpeg-wasm software decoding **on
+the main thread**.
 
 Measured on a 1080p H.264 MKV (1.29 GB, 0.73 MB/s realtime bitrate) over Gigabit LAN:
 
@@ -183,12 +184,12 @@ One command mints all the TLS material:
 
 It creates a **private CA** (10 years) plus a server certificate (825 days) whose SAN covers
 every LAN address the machine currently has, its hostname, and loopback, then prints the
-exact dufs invocation:
+dufs invocation with `<port>` as the placeholder for the port you serve on:
 
 ```bash
 dufs /srv/files --assets /path/to/dufs-enhanced-assets/assets \
   --tls-cert tls/dufs.crt --tls-key tls/dufs.key \
-  --bind 0.0.0.0 --port 24601
+  --port <port>
 ```
 
 Why a CA instead of a single self-signed certificate: browsers ignore the CN and match the
@@ -206,7 +207,7 @@ serves the certificate and the per-platform steps, and the player's warning link
 it:
 
 ```
-https://<lan-ip>:24601/__dufs_v<dufs-version>__/trust/index.html
+https://<lan-ip>:<port>/__dufs_v<dufs-version>__/trust/index.html
 ```
 
 The first visit passes through the browser's certificate warning (nothing is trusted yet):
@@ -243,21 +244,21 @@ document.querySelector('.movi-hint')  // null once the CA is trusted
 A publicly-trusted name (real domain, overlay network, tunnel) would remove the install step
 entirely, but that is deliberately out of scope here — this pack is meant to work on a LAN
 with no external dependency. The zero-install escape hatch is a loopback origin:
-`ssh -L 24601:localhost:24601 user@server`, then open `http://localhost:24601` — a loopback
-origin is already a secure context, so WebCodecs works with no certificate at all. It only
-helps the machine holding the tunnel.
+`ssh -L <local-port>:localhost:<port> user@server`, then open `http://localhost:<local-port>` —
+a loopback origin is already a secure context, so WebCodecs works with no certificate at all.
+It only helps the machine holding the tunnel.
 
 ### Fix 2 — client-side flag (quick, per-machine)
 
 Chrome/Chromium:
 
 1. `chrome://flags/#unsafely-treat-insecure-origin-as-secure`
-2. Add `http://192.168.1.100:24601` and enable the flag, then restart the browser.
+2. Add `http://<lan-ip>:<port>` and enable the flag, then restart the browser.
 
 Or launch with the same setting:
 
 ```bash
-chrome --unsafely-treat-insecure-origin-as-secure=http://192.168.1.100:24601
+chrome --unsafely-treat-insecure-origin-as-secure=http://<lan-ip>:<port>
 ```
 
 This weakens the browser's origin security model for that origin (no secure-transport
