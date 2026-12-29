@@ -1,0 +1,128 @@
+# 测试与自验证
+
+## CI 做什么
+
+CI 只跑单元测试、类型检查和构建：
+
+```text
+ci.yml（push / pull_request）
+  bun install --frozen-lockfile
+  bun run typecheck
+  bun test
+  bun run build
+```
+
+`release.yml` 在 tag 构建前同样执行 `bun run typecheck` 和 `bun test`。
+
+dufs 契约测试和浏览器播放验证**不在 CI 中运行**，在开发阶段和升级依赖时手动执行，方法如下。
+
+## 单元测试
+
+```bash
+bun test
+```
+
+当前覆盖：
+
+- `tests/utils.test.ts`：路径/扩展名/媒体判断/大小/时间/base64 工具函数
+- `tests/remuxPlayer.test.ts`：
+  - `Fmp4Segmenter` 的 init segment 与 `moof+mdat` 分片、跨 chunk 缓冲、非法 box
+  - H.264 `avcC` 与 AAC AudioSpecificConfig 到 MSE codec string 的转换
+  - SRT/ASS/SSA 字幕文本提取和 ASS 标签剥离
+
+新增纯逻辑时优先补对应单元测试；涉及 DOM、MSE、libav.js worker 或真实 dufs 的部分放到下面的手动验证。
+
+## 适用的 dufs 版本
+
+当前适配 **dufs 0.47.0**。这是文档中的兼容性说明，不写进 `package.json`，避免看起来像被构建系统硬性限制。
+
+未来升级 dufs 时需要同步检查以下契约，并更新文档里的适配版本：
+
+- `index.html` 中的 `__ASSETS_PREFIX__` / `__INDEX_DATA__` 占位符是否仍然存在、替换规则是否变化
+- `DATA` JSON 的字段（`kind`、`paths`、`href`、`uri_prefix` 等）是否兼容
+- `?view` 是否仍渲染 `View` 页面并注入 `index-data`
+- 静态资源是否仍带版本前缀 `/__dufs_v<version>__/`
+- 静态文件 MIME：`.js` 为 `text/javascript`，`.wasm` 为 `application/wasm`
+- 媒体文件是否仍支持 `HEAD`（`Content-Length`）和 `Range`（`206 Partial Content`）
+
+## 手动契约检查（不跑在 CI）
+
+准备：
+
+```bash
+bun install --frozen-lockfile
+bun run build
+# 准备一个测试目录和 dufs 0.47.0 二进制，DUFS_BIN 指向它
+"$DUFS_BIN" <fixtures-dir> --assets ./dist --bind 127.0.0.1 --port <port>
+```
+
+注意：用 `curl` 检查目录页时必须带浏览器 UA，否则 dufs 返回 noscript 页。
+
+检查项：
+
+```bash
+UA="Mozilla/5.0"
+
+# 1. 渲染后的 HTML 使用版本前缀，且保留/替换了占位符
+curl -s -A "$UA" "http://localhost:<port>/" | grep -o '/__dufs_v[^/]*__/'
+
+# 2. 入口 JS/CSS 和 libav 文件可访问
+curl -sI -A "$UA" "http://localhost:<port>/__dufs_v<dufs-version>__/assets/<main-hash>.js"
+curl -sI -A "$UA" "http://localhost:<port>/__dufs_v<dufs-version>__/libav/6.11.9.0.2/libav-webcodecs.mjs"
+
+# 3. 目录页和 ?view 页的 DATA kind
+#    目录页 DATA.kind === "Index"，文件 ?view 页 DATA.kind === "View"
+curl -s -A "$UA" "http://localhost:<port>/?q=<term>" | grep -o '<template id="index-data">[^<]*'
+
+# 4. 媒体文件支持 HEAD 和 Range
+curl -sI "http://localhost:<port>/<file>.mkv" | grep -i -E 'content-length|accept-ranges'
+curl -s -D - -o /dev/null -H 'Range: bytes=0-1023' "http://localhost:<port>/<file>.mkv" | head -n 5
+```
+
+预期：`__ASSETS_PREFIX__` 已被替换为 `/__dufs_v<dufs-version>__/`；JS 返回 `text/javascript`，libav `.wasm` 返回 `application/wasm`；Range 返回 `206`；`?view` 的 DATA 为 `View`。
+
+## 开发阶段浏览器自验证
+
+### 生成 MKV 夹具
+
+需要本机有 `ffmpeg`。生成 2 秒左右的 H.264/AAC + SRT MKV：
+
+```bash
+cat > /tmp/test.srt <<'SRT'
+1
+00:00:00,200 --> 00:00:01,200
+Hello from SRT
+SRT
+
+ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
+  -f lavfi -i sine=frequency=440:sample_rate=44100 \
+  -i /tmp/test.srt -t 2 \
+  -map 0:v -map 1:a -map 2:s \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+  -c:a aac -b:a 64k -c:s srt \
+  -metadata:s:s:0 language=eng /tmp/test.mkv
+```
+
+同理可以生成带 ASS 字幕轨的 MKV（把 `.srt` 换成 `.ass`，`-c:s ass`）。
+
+### 检查步骤
+
+1. 把夹具放进 dufs 根目录，启动 dufs 并指向 `dist`。
+2. 用 Chrome（确认支持 `MediaSource.isTypeSupported('video/mp4; codecs="avc1.42c00c,mp4a.40.2"')`）打开目录页：
+   - 文件列表、目录导航、面包屑正常
+   - 媒体行显示 `▶ Play`，链接指向 `?view`
+   - 只读，没有上传/删除/编辑控件
+3. 打开一个原生音频/视频的 `?view`：
+   - Video.js 默认 UI 出现，能播放
+4. 打开 `test.mkv?view`：
+   - 等待 `<video>` `readyState >= 2`
+   - `duration` 接近 2 秒，`buffered` 非空
+   - 点击 Video.js 播放按钮后 `currentTime` 增加
+   - `video.textTracks` 中出现 `eng` 字幕轨，cue 文本为 `Hello from SRT`
+   - Video.js 字幕按钮可见
+5. 打开带 ASS 的 MKV：字幕文本正确提取（标签被剥离），确认这是纯文本降级。
+6. 放一个不支持编码的 MKV（例如 MPEG-4 Part 2）：页面显示错误信息、保留下载链接，不崩溃。
+7. 打开浏览器 Network 面板：确认 MKV 使用多个 Range 请求，而不是一次下载整文件。
+8. 可选：在 Safari / Firefox 上重复第 4 步，记录差异。
+
+E2E 依赖 `cdn.jsdelivr.net` 加载 Video.js；离线环境先按 `docs/deploy.md` 自托管 Video.js。

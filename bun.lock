@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "dufs-videojs-assets",
+      "name": "dufs-enhanced-assets",
       "dependencies": {
         "@libav.js/variant-webcodecs": "6.11.9",
       },

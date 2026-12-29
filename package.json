@@ -1,5 +1,5 @@
 {
-  "name": "dufs-videojs-assets",
+  "name": "dufs-enhanced-assets",
   "version": "0.1.0",
   "devDependencies": {
     "@libav.js/types": "6.11.9",
@@ -9,7 +9,8 @@
   "private": true,
   "scripts": {
     "build": "bun run build.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "type": "module",
   "dependencies": {

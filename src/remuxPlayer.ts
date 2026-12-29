@@ -42,7 +42,7 @@ function readU64(bytes: Bytes, offset: number): number {
   return high * 0x100000000 + low;
 }
 
-class Fmp4Segmenter {
+export class Fmp4Segmenter {
   private pending: Bytes = new Uint8Array(0);
   private initParts: Bytes[] = [];
   private initSent = false;
@@ -191,43 +191,57 @@ function hexByte(value: number): string {
   return value.toString(16).padStart(2, "0");
 }
 
+export function avcCodecString(extra: Bytes | null): string {
+  if (extra && extra.length >= 4 && extra[0] === 1) {
+    return `avc1.${hexByte(extra[1])}${hexByte(extra[2])}${hexByte(extra[3])}`;
+  }
+  return "avc1.42E01E";
+}
+
+export function aacCodecString(extra: Bytes | null): string {
+  let objectType = 2;
+  if (extra && extra.length > 0) {
+    objectType = extra[0] >> 3;
+    if (objectType === 31 && extra.length > 1) {
+      objectType = 32 + (((extra[0] & 0x07) << 3) | (extra[1] >> 5));
+    }
+  }
+  return `mp4a.40.${objectType || 2}`;
+}
+
 async function mseCodecString(libav: LibAVInstance, stream: any): Promise<string | null> {
   const name = await libav.avcodec_get_name(stream.codec_id);
   const extra = await extradataOf(libav, stream.codecpar);
 
   if (stream.codec_type === libav.AVMEDIA_TYPE_VIDEO) {
-    if (name === "h264") {
-      if (extra && extra.length >= 4 && extra[0] === 1) {
-        return `avc1.${hexByte(extra[1])}${hexByte(extra[2])}${hexByte(extra[3])}`;
-      }
-      return "avc1.42E01E";
-    }
+    if (name === "h264") return avcCodecString(extra);
     if (name === "hevc") return "hvc1.1.6.L93.B0";
     return null;
   }
 
   if (stream.codec_type === libav.AVMEDIA_TYPE_AUDIO) {
-    if (name === "aac") {
-      let objectType = 2;
-      if (extra && extra.length > 0) {
-        objectType = extra[0] >> 3;
-        if (objectType === 31 && extra.length > 1) {
-          objectType = 32 + (((extra[0] & 0x07) << 3) | (extra[1] >> 5));
-        }
-      }
-      return `mp4a.40.${objectType || 2}`;
-    }
+    if (name === "aac") return aacCodecString(extra);
     return null;
   }
 
   return null;
 }
 
-function decodeSubtitleText(codecName: string, data: Bytes): string {
+export function decodeSubtitleText(codecName: string, data: Bytes): string {
   let text = new TextDecoder().decode(data).replace(/\r\n?/g, "\n");
   if (codecName === "ass" || codecName === "ssa") {
-    const parts = text.split(",", 9);
-    if (parts.length === 9) text = parts[8];
+    // ASS/SSA packets are "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".
+    let from = 0;
+    let found = true;
+    for (let i = 0; i < 8; i++) {
+      const comma = text.indexOf(",", from);
+      if (comma === -1) {
+        found = false;
+        break;
+      }
+      from = comma + 1;
+    }
+    if (found) text = text.slice(from);
     text = text
       .replace(/\{[^}]*\}/g, "")
       .replace(/\\[Nn]/g, "\n")
