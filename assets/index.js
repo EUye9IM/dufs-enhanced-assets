@@ -175,10 +175,15 @@ async function ready() {
   addBreadcrumb(DATA.href, DATA.uri_prefix);
 
   if (DATA.kind === "Index") {
-    document.title = `Index of ${DATA.href} - Dufs`;
-    document.querySelector(".index-page").classList.remove("hidden");
-
-    await setupIndexPage();
+    if (PARAMS.play !== undefined) {
+      document.title = `Play ${DATA.href} - Dufs`;
+      document.querySelector(".playlist-page").classList.remove("hidden");
+      await setupPlaylistPage();
+    } else {
+      document.title = `Index of ${DATA.href} - Dufs`;
+      document.querySelector(".index-page").classList.remove("hidden");
+      await setupIndexPage();
+    }
   } else if (DATA.kind === "Edit") {
     document.title = `Edit ${DATA.href} - Dufs`;
     document.querySelector(".editor-page").classList.remove("hidden");
@@ -471,12 +476,260 @@ async function setupIndexPage() {
     setupSearch();
   }
 
+  setupPlayAllButton();
   renderPathsTableHead();
   renderPathsTableBody();
 
   if (DATA.user) {
     setupDownloadWithToken();
   }
+}
+
+function setupPlayAllButton() {
+  const $playAll = document.querySelector(".play-all");
+  if (!$playAll || !DATA.paths || DATA.paths.length === 0) return;
+  const qs = new URLSearchParams();
+  if (PARAMS.q) qs.set("q", PARAMS.q);
+  if (PARAMS.sort) qs.set("sort", PARAMS.sort);
+  if (PARAMS.order) qs.set("order", PARAMS.order);
+  qs.set("play", "");
+  $playAll.href = "?" + qs.toString();
+  $playAll.classList.remove("hidden");
+}
+
+function ensureTrailingSlash(url) {
+  return url.endsWith("/") ? url : url + "/";
+}
+
+function childUrl(dirUrl, name) {
+  return ensureTrailingSlash(dirUrl) + name.split("/").map(encodeURIComponent).join("/");
+}
+
+function isMediaFileName(name) {
+  return MEDIA_FORMATS.includes(extName(name).toLowerCase());
+}
+
+function isDirPath(file) {
+  return file.path_type.endsWith("Dir");
+}
+
+async function fetchDirectoryData(dirUrl) {
+  const url = new URL(dirUrl, location.href);
+  if (PARAMS.sort) url.searchParams.set("sort", PARAMS.sort);
+  if (PARAMS.order) url.searchParams.set("order", PARAMS.order);
+  const res = await fetch(url, { headers: { Accept: "text/html" } });
+  await assertResOK(res);
+  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  const $data = doc.getElementById("index-data");
+  if (!$data) throw new Error("missing directory data");
+  const data = JSON.parse(decodeBase64($data.innerHTML));
+  if (data.kind !== "Index") throw new Error("not a directory");
+  return data;
+}
+
+async function collectPlaylistItems(rootUrl, rootData, onProgress) {
+  const items = [];
+  const visited = new Set();
+  let folders = 0;
+  let skipped = 0;
+
+  if (PARAMS.q) {
+    // dufs search already returns matching paths recursively (names include subpaths).
+    for (const entry of rootData.paths || []) {
+      if (!isDirPath(entry) && isMediaFileName(entry.name)) {
+        items.push({ src: childUrl(rootUrl, entry.name), title: entry.name });
+      }
+    }
+    return { items, skipped };
+  }
+
+  const markVisited = (url) => {
+    const key = new URL(url, location.href).pathname.replace(/\/+$/, "/");
+    if (visited.has(key)) return false;
+    visited.add(key);
+    return true;
+  };
+  markVisited(rootUrl);
+
+  const walk = async (dirUrl, data, prefix) => {
+    folders++;
+    onProgress?.(folders, items.length);
+    for (const entry of data.paths || []) {
+      if (entry.path_type === "Dir") {
+        const subUrl = ensureTrailingSlash(childUrl(dirUrl, entry.name));
+        if (!markVisited(subUrl)) continue;
+        try {
+          const subData = await fetchDirectoryData(subUrl);
+          await walk(subUrl, subData, prefix + entry.name + "/");
+        } catch (err) {
+          skipped++;
+          console.warn(`Cannot read directory ${subUrl}`, err);
+        }
+      } else if (!isDirPath(entry) && isMediaFileName(entry.name)) {
+        items.push({ src: childUrl(dirUrl, entry.name), title: prefix + entry.name });
+      }
+      // SymlinkDir entries are not followed: dufs can expose a cycle through them.
+    }
+  };
+
+  await walk(rootUrl, rootData, "");
+  return { items, skipped };
+}
+
+async function setupPlaylistPage() {
+  const $status = document.querySelector(".playlist-status");
+  const $panel = document.querySelector(".playlist-panel");
+  const $itemsList = document.querySelector(".playlist-items");
+  const $position = document.querySelector(".playlist-position");
+  const $prev = document.querySelector(".playlist-prev");
+  const $next = document.querySelector(".playlist-next");
+  const $shuffle = document.querySelector(".playlist-shuffle-input");
+  const $back = document.querySelector(".playlist-back");
+
+  document.body.classList.add("has-movi-player");
+  $back.href = baseUrl();
+
+  if (DATA.auth) {
+    await setupAuth();
+  }
+
+  const setStatus = (text) => {
+    $status.replaceChildren(document.createTextNode(text));
+    $status.classList.remove("hidden");
+  };
+  const showMessage = (text) => {
+    setStatus(text + " ");
+    const $link = document.createElement("a");
+    $link.href = baseUrl();
+    $link.textContent = "Back to file list";
+    $status.append($link, ".");
+  };
+
+  setStatus("Scanning folders…");
+  const rootUrl = ensureTrailingSlash(baseUrl());
+  const { items, skipped } = await collectPlaylistItems(rootUrl, DATA, (folders, count) => {
+    setStatus(`Scanning folders… ${folders} folder${folders === 1 ? "" : "s"}, ${count} media file${count === 1 ? "" : "s"}`);
+  });
+
+  if (items.length === 0) {
+    $panel.classList.add("hidden");
+    showMessage("No playable media files in this folder.");
+    return;
+  }
+
+  setStatus("Loading player…");
+  try {
+    await loadMovi();
+  } catch (err) {
+    console.error(err);
+    $panel.classList.add("hidden");
+    showMessage("Failed to load video player. You can still download the files from the file list.");
+    return;
+  }
+
+  const $player = document.createElement(MOVI_ELEMENT);
+  $player.setAttribute("controls", "");
+  $player.setAttribute("fastseek", "keys gestures");
+  $player.setAttribute("autoplay", "");
+  $player.setAttribute("autoadvance", "");
+  $player.className = "movi-player";
+
+  let currentSrc = "";
+  let currentIndex = -1;
+  const failed = new Set();
+
+  const $rows = items.map((item, index) => {
+    const $row = document.createElement("li");
+    const $btn = document.createElement("button");
+    $btn.type = "button";
+    $btn.className = "playlist-item";
+    $btn.textContent = item.title;
+    $btn.title = item.title;
+    $btn.addEventListener("click", () => { $player.playItem(index); });
+    $row.append($btn);
+    $itemsList.append($row);
+    return $row;
+  });
+  if (skipped > 0) {
+    $position.title = `${skipped} folder${skipped === 1 ? "" : "s"} could not be read`;
+  }
+
+  const updateUi = (index) => {
+    currentIndex = Number.isFinite(index) ? index : $player.playlistIndex;
+    $position.textContent = `${currentIndex + 1} / ${items.length}`;
+    $rows.forEach((row, i) => {
+      const active = i === currentIndex;
+      row.classList.toggle("active", active);
+      row.classList.toggle("failed", failed.has(i));
+      const $btn = row.firstElementChild;
+      if (active) $btn.setAttribute("aria-current", "true");
+      else $btn.removeAttribute("aria-current");
+    });
+    $prev.disabled = !$player.hasPrevious;
+    $next.disabled = !$player.hasNext;
+    $shuffle.checked = !!$player.shuffle;
+    $rows[currentIndex]?.scrollIntoView?.({ block: "nearest" });
+  };
+
+  const clearStatus = () => {
+    $status.replaceChildren();
+    $status.classList.add("hidden");
+  };
+
+  $player.addEventListener("itemchange", (event) => {
+    const detail = event.detail || {};
+    const item = detail.item || items[detail.index];
+    currentSrc = item?.src || "";
+    if (isAudioUrl(currentSrc)) {
+      $player.setAttribute("audioonly", "");
+    } else {
+      $player.removeAttribute("audioonly");
+    }
+    clearStatus();
+    updateUi(detail.index);
+  });
+
+  $player.addEventListener("playlistend", () => updateUi($player.playlistIndex));
+  $player.addEventListener("shufflechange", () => updateUi($player.playlistIndex));
+  $player.addEventListener("loadeddata", () => {
+    if (failed.delete(currentIndex)) updateUi(currentIndex);
+  });
+  $player.addEventListener("error", () => {
+    const index = $player.playlistIndex;
+    if (index >= 0) failed.add(index);
+    $status.replaceChildren(document.createTextNode("This file could not be decoded. "));
+    const item = items[index];
+    if (item) {
+      const $download = document.createElement("a");
+      $download.href = item.src;
+      $download.download = "";
+      $download.textContent = "Download";
+      $status.append($download, " ");
+    }
+    if ($player.hasNext) {
+      const $nextBtn = document.createElement("button");
+      $nextBtn.type = "button";
+      $nextBtn.className = "playlist-error-next";
+      $nextBtn.textContent = "Next";
+      $nextBtn.addEventListener("click", () => { $player.next(); });
+      $status.append($nextBtn);
+    }
+    $status.classList.remove("hidden");
+    updateUi(index);
+  });
+
+  $prev.addEventListener("click", () => { $player.previous(); });
+  $next.addEventListener("click", () => { $player.next(); });
+  $shuffle.addEventListener("change", () => {
+    $player.shuffle = $shuffle.checked;
+    updateUi($player.playlistIndex);
+  });
+
+  $status.insertAdjacentElement("afterend", $player);
+  $player.playlist = items.map((item) => ({ src: item.src, title: item.title }));
+  setupAssSubtitles($player, () => currentSrc);
+  addTrustHint($player);
+  updateUi($player.playlistIndex);
 }
 
 /**
@@ -553,16 +806,15 @@ function addPath(file, index) {
   let actionMove = "";
   let actionEdit = "";
   let actionView = "";
+  let actionPlay = "";
   let isDir = file.path_type.endsWith("Dir");
   const ext = extName(file.name).toLowerCase();
   const isVideo = !isDir && MEDIA_VIDEO_FORMATS.includes(ext);
   const isAudio = !isDir && MEDIA_AUDIO_FORMATS.includes(ext);
   const isPlayable = isVideo || isAudio;
-  const actionPlay = isPlayable
-    ? `<a class="action-btn" title="${isAudio ? "Play audio" : "Play video"}" target="_blank" href="${url}?view">${ICONS.play}</a>`
-    : "";
   if (isDir) {
     url += "/";
+    actionPlay = `<a class="action-btn" title="Play folder" target="_blank" rel="noopener" href="${url}?play">${ICONS.play}</a>`;
     if (DATA.allow_archive) {
       actionDownload = `
       <div class="action-btn">
@@ -570,6 +822,9 @@ function addPath(file, index) {
       </div>`;
     }
   } else {
+    if (isPlayable) {
+      actionPlay = `<a class="action-btn" title="${isAudio ? "Play audio" : "Play video"}" target="_blank" href="${url}?view">${ICONS.play}</a>`;
+    }
     actionDownload = `
     <div class="action-btn" >
       <a class="dlwt" href="${url}" title="Download file" download>${ICONS.download}</a>
@@ -812,7 +1067,7 @@ function loadMovi() {
  * implements movi's SubtitleRenderer hook. If anything fails we clear the
  * custom renderer so the built-in text path takes over.
  * @param {HTMLElement} $player
- * @param {string} url File url without the query string
+ * @param {string|(() => string)} urlOrGetter Current file url without the query string
  */
 let jassubBridgePromise = null;
 function loadJassubBridge() {
@@ -822,10 +1077,41 @@ function loadJassubBridge() {
   return jassubBridgePromise;
 }
 
-function setupAssSubtitles($player, url) {
+function isAudioUrl(url) {
+  return MEDIA_AUDIO_FORMATS.includes(extName(baseName(url)).toLowerCase());
+}
+
+function addTrustHint($player) {
+  detectCertificateTrust().then((trust) => {
+    if (trust !== "untrusted") {
+      return;
+    }
+    const $hint = document.createElement("div");
+    const $link = document.createElement("a");
+    $hint.className = "movi-hint";
+    $hint.textContent = "This browser does not trust this server's certificate, so anyone on this network could impersonate it. Playback is unaffected — ";
+    $link.href = assetsPrefix() + "trust/index.html";
+    $link.target = "_blank";
+    $link.rel = "noopener";
+    $link.textContent = "install the certificate";
+    $hint.append($link, " to remove the warning.");
+    $player.insertAdjacentElement("afterend", $hint);
+  });
+}
+
+function setupAssSubtitles($player, urlOrGetter) {
+  const getUrl = typeof urlOrGetter === "function" ? urlOrGetter : () => urlOrGetter;
   let renderer = null;
+  let rendererUrl = "";
   let disabled = false;
   let syncing = false;
+
+  const destroyRenderer = () => {
+    const old = renderer;
+    renderer = null;
+    rendererUrl = "";
+    Promise.resolve(old?.destroy?.()).catch(() => { });
+  };
 
   const fallback = () => {
     disabled = true;
@@ -840,6 +1126,8 @@ function setupAssSubtitles($player, url) {
   const sync = async () => {
     const p = $player.player;
     if (!p || !p.setSubtitleRenderer || disabled || syncing) return;
+    const url = getUrl();
+    if (!url) return;
     const track = p.trackManager?.getActiveSubtitleTrack?.();
     if (!track || !/^(ass|ssa)$/i.test(track.codec || "")) {
       p.setSubtitleRenderer(null);
@@ -847,9 +1135,12 @@ function setupAssSubtitles($player, url) {
     }
     syncing = true;
     try {
-      if (!renderer) {
+      if (!renderer || rendererUrl !== url) {
+        destroyRenderer();
         const bridge = await loadJassubBridge();
+        if (getUrl() !== url || disabled) return;
         renderer = bridge.createAssRenderer({ mediaUrl: url, onFallback: fallback });
+        rendererUrl = url;
       }
       p.setSubtitleRenderer(renderer);
     } catch (err) {
@@ -862,7 +1153,12 @@ function setupAssSubtitles($player, url) {
   };
 
   $player.addEventListener("subtitletrackchange", () => { void sync(); });
-  $player.addEventListener("loadeddata", () => { void sync(); }, { once: true });
+  $player.addEventListener("loadeddata", () => { void sync(); });
+  $player.addEventListener("itemchange", () => {
+    $player.player?.setSubtitleRenderer?.(null);
+    destroyRenderer();
+    disabled = false;
+  });
   void sync();
 }
 
@@ -887,7 +1183,7 @@ async function mountVideoPlayer(url, $slot) {
   $player.setAttribute("controls", "");
   // An audio file has no picture: without this the player still reserves a video surface and
   // shows an empty frame instead of its cover-art / level-meter layout.
-  if (MEDIA_AUDIO_FORMATS.includes(extName(baseName(url)).toLowerCase())) {
+  if (isAudioUrl(url)) {
     $player.setAttribute("audioonly", "");
   }
   // ←/→ seek ∓10s (chaining on repeat) and a horizontal drag on the picture seeks.
@@ -903,22 +1199,7 @@ async function mountVideoPlayer(url, $slot) {
   $slot.classList.add("hidden");
   document.body.classList.add("has-movi-player");
   setupAssSubtitles($player, url);
-
-  detectCertificateTrust().then((trust) => {
-    if (trust !== "untrusted") {
-      return;
-    }
-    const $hint = document.createElement("div");
-    const $link = document.createElement("a");
-    $hint.className = "movi-hint";
-    $hint.textContent = "This browser does not trust this server's certificate, so anyone on this network could impersonate it. Playback is unaffected — ";
-    $link.href = assetsPrefix() + "trust/index.html";
-    $link.target = "_blank";
-    $link.rel = "noopener";
-    $link.textContent = "install the certificate";
-    $hint.append($link, " to remove the warning.");
-    $player.insertAdjacentElement("afterend", $hint);
-  });
+  addTrustHint($player);
 }
 
 async function setupEditorPage() {

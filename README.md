@@ -76,13 +76,17 @@ unnecessary download. If that ever matters, `sha256sum | cut -c1-8` is a drop-in
 |---|---|
 | File list, video rows | A **▶ Play video** action opens `<file>?view` in a new tab. Shown regardless of `--allow-upload` / `--allow-delete`. |
 | File list, non-video rows | Unchanged. The plain filename link keeps working as a direct/native/download escape hatch. |
+| File list, folder rows | A **▶ Play folder** action opens `<folder>/?play` in a new tab: a playlist of every media file in that folder and its subfolders, in depth-first directory order. |
+| Directory page, header | A **▶ Play all** action opens the same playlist for the current folder, only when the directory has entries. |
+| Playlist page (`?play`) | Recursively scans subdirectories, mounts one `<movi-player>` with movi's native playlist, renders the clickable list, and exposes previous/next and a **Shuffle** checkbox. Autoadvance is on; a failed item stops with its download link and a **Next** button. |
 | Every page, header | A 🔒 **Trust** link in the top bar opens `assets/trust/index.html` — the certificate install instructions — on every page, whether or not the certificate is trusted. |
 | File list, already-opened rows | The ▶ play icon (and any visited filename link) is dimmed by the browser's own `:visited` styling, so you can see which videos you have opened. Nothing is stored: it lives in your browser history, per device, and survives a reload. |
 | `?view` / `?edit` page, video extension | Loads `movi.js` on demand and mounts `<movi-player src="<file-url>">`, replacing the iframe / "Cannot edit" placeholder. |
+| `?play` directory page | Loads `movi.js` on demand and mounts `<movi-player>` with a playlist built from the folder tree; loads `jassub` per current item on ASS/SSA tracks. |
 | `?view`, ASS/SSA subtitle track | Lazily loads `jassub/2.5.38/` and renders through libass: positions, styles, fonts, vector typesetting. Other subtitle codecs keep the built-in text renderer. |
 | File list, audio rows | Same ▶ action, titled **Play audio**. Audio files play in the same player in its audio-strip layout (cover art, cover-art level meter, speed and loop), centred at a capped width. |
 | `?view`, audio extension | Mounts the player with `audioonly`. Accepted extensions: `.mp3 .flac .m4a .m4b .aac .ogg .oga .opus .wav .wma .mka` — each one measured against the bundled build; `.aiff` is **not** accepted by movi and keeps the plain file page. |
-| Directory page, text pages | **Zero** extra bytes: `movi.js` (4.8 MB) and `movi.wasm` (5.4 MB) are only fetched on a video view page. |
+| Directory page, text pages | **Zero** extra bytes: `movi.js` (4.8 MB) and `movi.wasm` (5.4 MB) are only fetched on a video view page or a playlist page. |
 
 Decoding is always delegated to movi-player; this project does not try to guess whether
 the browser could decode a file natively (that guess cannot be made reliably from a
@@ -96,6 +100,22 @@ Any failure keeps the file downloadable and the page usable:
 |---|---|
 | `movi.js` 404 / network error | "Failed to load video player. You can still download the file." |
 | `movi.wasm` fetch or instantiation error, unsupported codec | "This video could not be decoded. You can still download the file." |
+| Playlist folder page unreadable | Skipped with a console warning; the rest of the playlist still plays. |
+| Playlist has no media | "No playable media files in this folder." with a link back to the file list. |
+
+### Folder playback
+
+The playlist uses the directory's own `DATA.paths`, then fetches each subdirectory's rendered
+page and parses its `index-data` template, so no server change or extra endpoint is needed.
+Files and subfolders are visited in the order they appear in each directory listing; media files
+from a subfolder are titled with their path relative to the starting folder. `SymlinkDir` entries
+are not followed (dufs can expose a cycle through them), and when the playlist page carries a
+search query (`?q=`), the matching paths dufs already returns recursively are used instead of
+re-walking the tree.
+
+Order is the playlist array order. Turning on **Shuffle** switches to movi's random play order;
+turning it off returns to list order. Single-file ▶ actions on the directory page are unchanged
+and still open `<file>?view`.
 
 ### Seeking
 

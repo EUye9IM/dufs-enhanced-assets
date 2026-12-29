@@ -326,10 +326,30 @@ svg {
   fill: currentColor;
 }
 
+.play-all {
+  display: flex;
+  align-items: center;
+  gap: 0.3em;
+  padding-left: 0.25em;
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-size: 0.9em;
+}
+
+.play-all:hover {
+  color: var(--text-accent);
+  text-decoration: underline;
+}
+
+.play-all svg {
+  fill: currentColor;
+}
+
 /* On a phone the header is already tight; the lock icon alone carries the link (title tooltip
    stays for pointer users, and the link itself has no text to lose). */
 @media (max-width: 600px) {
-  .trust-link-label {
+  .trust-link-label,
+  .play-all-label {
     display: none;
   }
 }
@@ -411,11 +431,170 @@ body.has-movi-player .editor-page>.movi-player {
    above cannot stretch it — it would sit at the top of an otherwise full-height, empty page.
    Centre it and cap the width. Scoped to the class movi adds in audio mode, so the video layout
    above is untouched. */
-body.has-movi-player .editor-page>.movi-player.movi-audio-strip {
+body.has-movi-player .editor-page>.movi-player.movi-audio-strip,
+body.has-movi-player .playlist-stage>.movi-player.movi-audio-strip {
   align-self: center;
   width: min(100%, 48em);
   margin-top: auto;
   margin-bottom: auto;
+}
+
+/* Playlist page: player stage + list panel. On wide screens the panel sits on the right; on
+   narrow screens it drops below the player and takes a bounded height. */
+body.has-movi-player .playlist-page {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.playlist-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.playlist-status {
+  flex: 0 0 auto;
+  padding: 0.75em 1em;
+  color: var(--text-secondary);
+}
+
+.playlist-status a {
+  color: var(--text-accent);
+}
+
+.playlist-error-next {
+  margin-left: 0.4em;
+  cursor: pointer;
+}
+
+.playlist-stage>.movi-player {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+}
+
+.playlist-panel {
+  flex: 0 0 min(22em, 32vw);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+}
+
+.playlist-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.5em 0.75em;
+  border-bottom: 1px solid var(--border-primary);
+  font-size: 0.9em;
+}
+
+.playlist-back {
+  margin-right: auto;
+  color: var(--text-accent);
+  text-decoration: none;
+}
+
+.playlist-back:hover {
+  text-decoration: underline;
+}
+
+.playlist-position {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.playlist-prev,
+.playlist-next,
+.playlist-error-next {
+  border: 1px solid var(--border-primary);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.playlist-prev,
+.playlist-next {
+  padding: 0 0.4em;
+  font-size: 1.1em;
+  line-height: 1.2;
+}
+
+.playlist-prev:disabled,
+.playlist-next:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.playlist-shuffle {
+  display: flex;
+  align-items: center;
+  gap: 0.2em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.playlist-items {
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.playlist-item {
+  display: block;
+  width: 100%;
+  padding: 0.45em 0.75em;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.playlist-item:hover {
+  background: var(--bg-hover);
+}
+
+.playlist-items li.active>.playlist-item {
+  background: var(--bg-hover);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.playlist-items li.failed>.playlist-item {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+@media (max-width: 767px) {
+  body.has-movi-player .playlist-page {
+    flex-direction: column;
+  }
+
+  .playlist-panel {
+    flex: 0 0 auto;
+    max-height: 38vh;
+    border-left: 0;
+    border-top: 1px solid var(--border-primary);
+  }
 }
 
 .movi-player {
