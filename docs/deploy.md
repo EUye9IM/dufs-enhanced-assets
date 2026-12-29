@@ -1,19 +1,17 @@
-# Deployment
+# 部署
 
-## Requirements
+## 环境要求
 
-- dufs **0.47.0** (the version whose HTML placeholders this frontend targets).
-- A static copy of `dist/` — either from a GitHub Release archive or built with
-  `bun install && bun run build`.
-- Clients running `?view` need access to `cdn.jsdelivr.net` because Video.js is loaded from
-  the CDN. The directory list page works without it. See [player.md](player.md) for the
-  Matroska remux pipeline and its codec/subtitle limits.
+- dufs **0.47.0**（当前前端针对该版本的 HTML 占位符和页面协议）。
+- 一份静态的 `dist/` 目录：可以从 GitHub Release 下载归档，或本地
+  `bun install && bun run build` 构建。
+- 打开 `?view` 的客户端需要能访问 `cdn.jsdelivr.net`，因为 Video.js 从 CDN 加载；
+  目录列表页不依赖它。Matroska remux 链路和编码/字幕限制见 [player.md](player.md)。
 
-## Using a release artifact
+## 使用 Release 产物
 
-Download `dufs-enhanced-assets-<version>.zip` or `.tar.gz` from the GitHub Releases page and
-extract it to a directory of your choice, for example `/opt/dufs-assets`. The extracted
-directory must contain `index.html` at its root:
+从 GitHub Releases 页面下载 `dufs-enhanced-assets-<version>.zip` 或 `.tar.gz`，解压到任意目录，
+例如 `/opt/dufs-assets`。解压后根目录需要包含 `index.html`：
 
 ```text
 /opt/dufs-assets/
@@ -23,16 +21,15 @@ directory must contain `index.html` at its root:
   libav/<libav-version>/
 ```
 
-Run dufs with that directory passed to `--assets`:
+启动 dufs 时把该目录传给 `--assets`：
 
 ```bash
 dufs /srv/files --assets /opt/dufs-assets --port <port>
 ```
 
-Only the extracted directory needs to be deployed; Node, Bun, and the source tree are not
-required on the server.
+服务器上只需要这个静态目录，不需要 Node、Bun 或源码。
 
-## Building from source
+## 从源码构建
 
 ```bash
 bun install --frozen-lockfile
@@ -40,56 +37,48 @@ bun run typecheck
 bun run build
 ```
 
-Copy the generated `dist/` directory to the server and point `--assets` at it.
+把生成的 `dist/` 复制到服务器，并让 `--assets` 指向它。
 
-## How dufs serves the build
+## dufs 如何提供构建产物
 
-- Every file under `--assets` is served under the versioned prefix
-  `/__dufs_v<dufs-version>__/`.
-- dufs replaces `__ASSETS_PREFIX__` in the rendered HTML only, so the built `index.html`
-  contains that placeholder in its favicon, stylesheet, and script URLs. Do not edit the built
-  HTML to use fixed absolute or relative paths.
-- dufs injects each page's data into `<template id="index-data">__INDEX_DATA__</template>`;
-  the frontend reads it to render either the directory listing (`DATA.kind === "Index"`) or
-  the player page (`DATA.kind === "View"`).
-- dufs reads `index.html` **once at startup**. After deploying a new build (which changes
-  `index.html` and its hashed asset names), restart dufs. The hashed files under `assets/`
-  can stay in place; browsers fetch the new hashes from the new HTML.
+- `--assets` 下的所有文件都通过版本前缀 `/__dufs_v<dufs-version>__/` 访问。
+- dufs 只在渲染 HTML 时替换 `__ASSETS_PREFIX__`，因此构建出的 `index.html` 中 favicon、
+  样式和脚本 URL 都保留该占位符。不要手动改成固定的绝对或相对路径。
+- dufs 会把页面数据注入 `<template id="index-data">__INDEX_DATA__</template>`；
+  前端读取它来渲染目录页（`DATA.kind === "Index"`）或播放页（`DATA.kind === "View"`）。
+- dufs 在启动时**只读取一次 `index.html`**。部署新构建后（`index.html` 和带哈希的资源名
+  会变化）需要重启 dufs。`assets/` 下的带哈希文件可以保留，浏览器会从新 HTML 获取新 hash。
 
-## Printing the actual asset prefix
+## 查看实际资源前缀
 
 ```bash
 UA="Mozilla/5.0"
 curl -s -A "$UA" "http://<host>:<port>/" | grep -o '/__dufs_v[^/]*__/'
 ```
 
-The asset prefix in the rendered HTML should be the dufs version's prefix, not a hard-coded
-path.
+渲染后的 HTML 中的资源前缀应该是当前 dufs 版本的前缀，而不是写死的路径。
 
 ## HTTPS
 
-This build uses browser-native media playback through Video.js and MSE, so HTTPS is not
-required for playback and there is no certificate-trust page. Serve over HTTPS if you need
-transport privacy or expose dufs outside a trusted network; WebCodecs is not used here.
+当前构建通过 Video.js 和 MSE 使用浏览器原生媒体播放，播放本身不要求 HTTPS，也没有证书信任页面。
+如果需要传输隐私或把 dufs 暴露在不可信网络之外，请自行启用 HTTPS；这里不使用 WebCodecs。
 
-## CDN and offline use
+## CDN 与离线使用
 
-`?view` pages load Video.js 10.10.0 from `cdn.jsdelivr.net` with dynamic module scripts. To run
-on an offline LAN:
+`?view` 页面会通过动态模块脚本从 `cdn.jsdelivr.net` 加载 Video.js 10.10.0。如需在离线局域网使用：
 
-1. Host the `@videojs/cdn@10.10.0` package directory on the same origin (keep its whole
-   directory layout because entry files import shared chunks).
-2. Change `VIDEOJS_CDN` in `src/main.ts` to the hosted base URL.
-3. Rebuild and redeploy.
+1. 把 `@videojs/cdn@10.10.0` 包目录托管在同源静态目录下（入口文件会引用共享 chunk，
+   必须保留完整目录结构）。
+2. 修改 `src/main.ts` 里的 `VIDEOJS_CDN` 为自托管地址。
+3. 重新构建并部署。
 
-## Release pipeline
+## Release 流水线
 
-`.github/workflows/release.yml` triggers on any tag push and manual `workflow_dispatch`.
-It installs dependencies with Bun frozen-lockfile, runs typecheck and build, creates zip and
-tar.gz archives of `dist/`, uploads them as workflow artifacts, and for tag pushes creates a
-GitHub Release with both archives attached.
+`.github/workflows/release.yml` 在任意 tag 推送和手动 `workflow_dispatch` 时触发：
+使用 Bun frozen-lockfile 安装依赖、运行 typecheck、单元测试和构建，把 `dist/` 打成 zip 和
+tar.gz，上传为 workflow artifact；tag 推送时创建 GitHub Release 并附上两个归档。
 
-Any tag name is accepted, for example `v0.1.0`, `videojs`, or `movi`:
+任意 tag 名称都可以，例如 `v0.1.0`、`videojs` 或 `movi`：
 
 ```bash
 git tag videojs
