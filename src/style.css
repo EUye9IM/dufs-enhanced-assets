@@ -1,0 +1,180 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --surface: #fafafa;
+  --text: #24292e;
+  --muted: #5c5c5c;
+  --accent: #0366d6;
+  --border: #ddd;
+  --hover: #f5f7fa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d10;
+    --surface: #14171c;
+    --text: #f0f3f6;
+    --muted: #aeb6c0;
+    --accent: #69a9ff;
+    --border: #2a2f37;
+    --hover: #1a1e24;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+}
+
+a {
+  color: var(--accent);
+}
+
+.head {
+  padding: 0.75em 1em;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35em;
+  word-break: break-all;
+}
+
+.breadcrumb a {
+  text-decoration: none;
+}
+
+.breadcrumb a:hover {
+  text-decoration: underline;
+}
+
+.breadcrumb .separator {
+  color: var(--muted);
+}
+
+main {
+  padding: 1em;
+}
+
+.files {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.files th,
+.files td {
+  padding: 0.45em 0.6em;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+
+.files th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.files tbody tr:hover {
+  background: var(--hover);
+}
+
+.files .name {
+  width: 100%;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.files .name a {
+  text-decoration: none;
+}
+
+.files .name a:hover {
+  text-decoration: underline;
+}
+
+.files .mtime,
+.files .size {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.files .actions {
+  text-align: right;
+}
+
+.play-btn {
+  display: inline-block;
+  padding: 0.15em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface);
+  text-decoration: none;
+  font-size: 0.9em;
+}
+
+.play-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.empty,
+.message {
+  padding: 1em 0;
+  color: var(--muted);
+}
+
+.view-page {
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.view-page .back {
+  display: inline-block;
+  margin-bottom: 0.75em;
+  text-decoration: none;
+}
+
+.view-page .back:hover {
+  text-decoration: underline;
+}
+
+.media-player {
+  display: block;
+  width: 100%;
+}
+
+.media-player.audio {
+  max-width: 48em;
+  margin: 1em auto;
+}
+
+.media-skin {
+  display: block;
+  width: 100%;
+}
+
+.media-player.video .media-skin {
+  aspect-ratio: 16 / 9;
+}
+
+.view-page .hint {
+  margin-top: 0.75em;
+  color: var(--muted);
+  font-size: 0.9em;
+}
