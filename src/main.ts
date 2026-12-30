@@ -345,10 +345,21 @@ async function renderView(data: DufsData): Promise<void> {
     };
     void startMatroskaPlayback($media, url, { onStatus: setStatus }).catch((err) => {
       console.error(err);
-      setStatus(`Cannot play this Matroska file: ${err instanceof Error ? err.message : String(err)}. `);
+      setStatus(`Cannot play this Matroska file: ${formatError(err)}. `);
       $status.append($download.cloneNode(true));
     });
   }
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === "object") {
+    const record = err as { name?: string; errno?: number; message?: string };
+    if (record.message) return record.message;
+    if (record.name && record.errno !== undefined) return `${record.name} (errno ${record.errno})`;
+    if (record.name) return record.name;
+  }
+  return String(err);
 }
 
 function renderUnsupported(data: DufsData): void {

@@ -25,8 +25,11 @@ bun test
 当前覆盖：
 
 - `tests/utils.test.ts`：路径/扩展名/媒体判断/大小/时间/base64 工具函数
+- `tests/byteCache.test.ts`：字节区间缓存命中/合并/逐出/超限直读/EOF 短读/并发串行化
+- `tests/playbackBuffer.test.ts`：高水位与字节上限、缓冲回收与保留窗口、`forgetRange` 字节折算
 - `tests/remuxPlayer.test.ts`：
   - `Fmp4Segmenter` 的 init segment 与 `moof+mdat` 分片、跨 chunk 缓冲、非法 box
+  - 从 `moof` 的 `tfdt`/`tfhd`/`trun` 解析分片时间范围，以及无法解析时返回空时间
   - H.264 `avcC` 与 AAC AudioSpecificConfig 到 MSE codec string 的转换
   - SRT/ASS/SSA 字幕文本提取和 ASS 标签剥离
 
@@ -123,6 +126,11 @@ ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
 5. 打开带 ASS 的 MKV：字幕文本正确提取（标签被剥离），确认这是纯文本降级。
 6. 放一个不支持编码的 MKV（例如 MPEG-4 Part 2）：页面显示错误信息、保留下载链接，不崩溃。
 7. 打开浏览器 Network 面板：确认 MKV 使用多个 Range 请求，而不是一次下载整文件。
-8. 可选：在 Safari / Firefox 上重复第 4 步，记录差异。
+8. 用较长的 MKV（大于 1 分钟）验证缓冲：
+   - 播放一段时间后暂停，确认不会持续产生新的 Range 请求（高水位背压）；
+   - 继续播放越过 1 分钟后，Network 中出现重新读取前面区间的请求（缓冲回收后回看 seek）；
+   - 拖动进度条到未缓冲位置，页面能继续播放，且已缓冲范围外 seek 会重新出现从目标附近开始的
+     Range 请求。
+9. 可选：在 Safari / Firefox 上重复第 4 步，记录差异。
 
 E2E 会依次尝试 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 加载 Video.js；离线环境按 `docs/deploy.md` 放置同源镜像。

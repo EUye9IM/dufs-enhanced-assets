@@ -19,15 +19,44 @@
   文件可播放性受 MSE 和浏览器支持范围限制。已实测 H.264 视频 + AAC 音频；不支持的音轨会
   带控制台警告丢弃，不支持的视频编码会报错。
 
+## 缓冲与 seek
+
+Matroska 播放路径有两层内存缓冲，均不落盘：
+
+- **源文件字节缓存**（`src/byteCache.ts`）：位于 `onblockread` 与 HTTP Range 请求之间，按字节区间
+  缓存已读取内容，默认上限 16 MiB，按最近使用顺序逐出，相邻区间会合并。libav 在 seek 或重复读取
+  同一段数据时复用缓存，不重复请求网络。
+- **播放缓冲**（`src/playbackBuffer.ts`）：以 MSE `SourceBuffer.buffered()` 为准，跟踪播放位置和
+  已写入分片的字节数。缓冲末尾超过播放位置 30 秒时暂停生产者（高水位）；播放位置身后保留 30 秒
+  数据，超出保留窗口 5 秒后调用 `SourceBuffer.remove()` 回收；写入分片的估算字节数超过 64 MiB 时
+  把回收窗口收紧到播放位置，阻止继续生产。
+
+seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
+
+- 目标在已缓冲范围内：直接设置元素时间，不中断生产者。
+- 目标在已缓冲范围外：清空 MSE 缓冲并释放当前 muxer，从目标时间重新 seek demuxer、重建 mp4
+  muxer（产生新的 init segment）并继续生产；等目标位置被新分片覆盖后再设置元素时间。
+- 重启 muxer 后 libavformat 会把新分片的时间戳归零；前端在追加新分片前设置
+  `SourceBuffer.timestampOffset` 为 seek 后首个关键帧的源时间，使新分片落回源时间轴，与字幕
+  时间保持一致。
+- 播放到 EOF 后生产者不退出，继续等待后续 seek；再次 seek 到未缓冲区域会重新打开 muxer 并
+  append，MediaSource 从 `ended` 回到 `open`。
+- 分片时间范围从 `moof` 的 `tfdt`、`tfhd`/`trun` 采样时长和 `moov` 中的 track timescale 解析；
+  解析失败时退回用当前批次输入包的 PTS 估算，仅影响字节回收估算，不影响可 seek 范围（以 MSE
+  `buffered` 为准）。
+
 ## 字幕
 
 字幕流不会封装进 fMP4。前端从 Matroska demuxer 读取文本字幕包，挂到 `<video>` 的原生
 `TextTrack` / `VTTCue` 上，因此 Video.js 默认字幕菜单可以显示和切换。ASS/SSA 的 override
 标签会被剥离为纯文本；ASS 精确定位、样式、矢量绘制和位图字幕（PGS/VobSub）不会渲染。
 
+字幕 cue 在解封装过程中按时间顺序添加并全程保留在内存中（文本量小）；seek 重新解封装时会用
+`stream index + start + end + text` 去重，避免重复添加同一 cue。
+
 ## 当前限制
 
-- 不支持缓冲范围外的 seek；原生控件只能跳到已缓冲的数据内。
+- 缓冲范围外的 seek 会丢弃已缓冲数据并从目标前的关键帧重新解封装，回看旧位置需要重新读取。
 - 只选择第一条视频轨和第一条音频轨；不支持多音轨切换。
 - 只提取文本字幕（SRT/ASS/SSA/WebVTT 包），并降级为纯文本。
 - MSE 分片器会忽略 `mfra`/索引 box。
