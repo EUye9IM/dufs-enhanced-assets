@@ -5,8 +5,9 @@
 - dufs **0.47.0**（当前前端针对该版本的 HTML 占位符和页面协议）。
 - 一份静态的 `dist/` 目录：可以从 GitHub Release 下载归档，或本地
   `bun install && bun run build` 构建。
-- 打开 `?view` 的客户端需要能访问 `cdn.jsdelivr.net`，因为 Video.js 从 CDN 加载；
-  目录列表页不依赖它。Matroska remux 链路和编码/字幕限制见 [player.md](player.md)。
+- 打开 `?view` 的客户端需要能访问 `cdn.jsdelivr.net` 或 `unpkg.com`，或者部署了同源
+  `videojs/` 镜像；目录列表页不依赖外部资源。Matroska remux 链路和编码/字幕限制见
+  [player.md](player.md)。
 
 ## 使用 Release 产物
 
@@ -65,12 +66,11 @@ curl -s -A "$UA" "http://<host>:<port>/" | grep -o '/__dufs_v[^/]*__/'
 
 ## CDN 与离线使用
 
-`?view` 页面会通过动态模块脚本从 `cdn.jsdelivr.net` 加载 Video.js 10.10.0。如需在离线局域网使用：
-
-1. 把 `@videojs/cdn@10.10.0` 包目录托管在同源静态目录下（入口文件会引用共享 chunk，
-   必须保留完整目录结构）。
-2. 修改 `src/main.ts` 里的 `VIDEOJS_CDN` 为自托管地址。
-3. 重新构建并部署。
+`?view` 页面按顺序尝试 `cdn.jsdelivr.net`、`unpkg.com`，最后回退到同源
+`<assets-prefix>videojs/`。在线部署不需要额外配置；离线局域网使用时，把
+`@videojs/cdn@10.10.0` 包目录复制到 `dist/videojs/`（入口文件会引用共享 chunk，必须保留完整
+目录结构），再重新构建或打包部署即可，无需改代码。CDN 都不可达时前端会依次尝试同源镜像，
+同源也没有才显示加载失败。
 
 ## Release 流水线
 

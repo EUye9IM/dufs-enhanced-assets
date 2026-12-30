@@ -26,10 +26,33 @@ interface DufsData {
   editable?: boolean;
 }
 
-const VIDEOJS_CDN = "https://cdn.jsdelivr.net/npm/@videojs/cdn@10.10.0/";
+const VIDEOJS_VERSION = "10.10.0";
+const VIDEOJS_CDN_BASES = [
+  `https://cdn.jsdelivr.net/npm/@videojs/cdn@${VIDEOJS_VERSION}/`,
+  `https://unpkg.com/@videojs/cdn@${VIDEOJS_VERSION}/`,
+];
+const VIDEOJS_LOAD_TIMEOUT_MS = 15_000;
 
 const PARAMS = Object.fromEntries(new URLSearchParams(window.location.search).entries());
 const videoJsLoads = new Map<string, Promise<void>>();
+let lastVideoJsBase: string | null = null;
+
+function videoJsBaseUrls(): string[] {
+  const bases = [...VIDEOJS_CDN_BASES];
+  const prefix = document.querySelector<HTMLMetaElement>('meta[name="dufs-assets-prefix"]')?.content;
+  if (prefix) {
+    try {
+      bases.push(new URL("videojs/", new URL(prefix, window.location.href)).href);
+    } catch {
+      // Ignore an invalid prefix and keep the CDN candidates.
+    }
+  }
+  if (lastVideoJsBase) {
+    const index = bases.indexOf(lastVideoJsBase);
+    if (index > 0) bases.unshift(...bases.splice(index, 1));
+  }
+  return bases;
+}
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -165,25 +188,70 @@ function renderIndex(data: DufsData): void {
   $app.append($table);
 }
 
+function loadVideoJsScript(src: string, tag: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const $script = document.createElement("script");
+    $script.type = "module";
+    $script.src = src;
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      $script.removeEventListener("load", onLoad);
+      $script.removeEventListener("error", onError);
+    };
+    const onLoad = () => {
+      customElements.whenDefined(tag).then(() => {
+        cleanup();
+        resolve();
+      }, (err) => {
+        cleanup();
+        reject(err);
+      });
+    };
+    const onError = () => {
+      cleanup();
+      $script.remove();
+      reject(new Error(`Failed to load ${src}`));
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      $script.remove();
+      reject(new Error(`Timed out loading ${src}`));
+    }, VIDEOJS_LOAD_TIMEOUT_MS);
+
+    $script.addEventListener("load", onLoad);
+    $script.addEventListener("error", onError);
+    document.head.append($script);
+  });
+}
+
 function loadVideoJs(isAudio: boolean): Promise<void> {
   const tag = isAudio ? "audio-player" : "video-player";
   if (customElements.get(tag)) return Promise.resolve();
 
-  const src = `${VIDEOJS_CDN}${isAudio ? "audio.js" : "video.js"}`;
-  let promise = videoJsLoads.get(src);
+  let promise = videoJsLoads.get(tag);
   if (promise) return promise;
 
-  promise = new Promise<void>((resolve, reject) => {
-    const $script = document.createElement("script");
-    $script.type = "module";
-    $script.src = src;
-    $script.addEventListener("load", () => {
-      customElements.whenDefined(tag).then(() => resolve(), reject);
-    }, { once: true });
-    $script.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), { once: true });
-    document.head.append($script);
+  const file = isAudio ? "audio.js" : "video.js";
+  const attempt = (async () => {
+    const errors: unknown[] = [];
+    for (const base of videoJsBaseUrls()) {
+      try {
+        await loadVideoJsScript(`${base}${file}`, tag);
+        lastVideoJsBase = base;
+        return;
+      } catch (err) {
+        console.error(err);
+        errors.push(err);
+      }
+    }
+    throw new Error(errors.map(String).join("; "));
+  })();
+  promise = attempt.catch((err) => {
+    videoJsLoads.delete(tag);
+    throw err;
   });
-  videoJsLoads.set(src, promise);
+  videoJsLoads.set(tag, promise);
   return promise;
 }
 
@@ -248,7 +316,7 @@ async function renderView(data: DufsData): Promise<void> {
     await loadVideoJs(isAudio);
   } catch (err) {
     console.error(err);
-    $status.textContent = "Failed to load Video.js from the CDN.";
+    $status.textContent = "Failed to load Video.js from all sources.";
     return;
   }
 

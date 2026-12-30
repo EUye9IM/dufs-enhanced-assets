@@ -105,17 +105,19 @@ dufs /srv/files --assets /path/to/dist --port <port>
 dufs 在渲染页面时替换它们，不要手动改成固定路径。dufs 启动时只读取一次 `index.html`，
 所以部署新构建后需要重启 dufs。
 
-## Video.js CDN
+## Video.js CDN 与回退
 
-`?view` 页面通过 CDN 动态注入模块脚本：
+`?view` 页面通过动态模块脚本加载 Video.js，按顺序尝试：
 
-```text
-https://cdn.jsdelivr.net/npm/@videojs/cdn@10.10.0/video.js
-https://cdn.jsdelivr.net/npm/@videojs/cdn@10.10.0/audio.js
-```
+1. `https://cdn.jsdelivr.net/npm/@videojs/cdn@10.10.0/`
+2. `https://unpkg.com/@videojs/cdn@10.10.0/`
+3. 同源镜像 `<assets-prefix>videojs/`（存在该目录时生效）
 
-版本固定在 `src/main.ts`。客户端需要能访问 `cdn.jsdelivr.net`；文件列表页本身不依赖外部资源。
-后续如需离线部署，可镜像 CDN 包并修改 `VIDEOJS_CDN`。
+每个来源失败或 15 秒内未加载完成就换下一个；成功加载的来源会在当前页面后续播放中优先使用。
+版本固定在 `src/main.ts` 的 `VIDEOJS_VERSION`。文件列表页本身不依赖外部资源。
+
+离线部署时把 `@videojs/cdn@10.10.0` 包目录复制到 `dist/videojs/` 即可（入口文件会引用同目录的
+共享 chunk，必须保留完整目录结构），无需改代码。
 
 ## 发布
 

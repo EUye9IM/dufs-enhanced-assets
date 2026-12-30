@@ -125,4 +125,4 @@ ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
 7. 打开浏览器 Network 面板：确认 MKV 使用多个 Range 请求，而不是一次下载整文件。
 8. 可选：在 Safari / Firefox 上重复第 4 步，记录差异。
 
-E2E 依赖 `cdn.jsdelivr.net` 加载 Video.js；离线环境先按 `docs/deploy.md` 自托管 Video.js。
+E2E 会依次尝试 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 加载 Video.js；离线环境按 `docs/deploy.md` 放置同源镜像。

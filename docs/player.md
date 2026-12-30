@@ -31,7 +31,7 @@
 - 只选择第一条视频轨和第一条音频轨；不支持多音轨切换。
 - 只提取文本字幕（SRT/ASS/SSA/WebVTT 包），并降级为纯文本。
 - MSE 分片器会忽略 `mfra`/索引 box。
-- CDN 版 Video.js 需要客户端能访问 `cdn.jsdelivr.net`。
+- Video.js 依次从 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 镜像加载，客户端至少能访问其中一个。
 
 ## libav.js 文件
 
