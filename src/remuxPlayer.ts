@@ -1,4 +1,5 @@
 import { ByteRangeCache } from "./byteCache.ts";
+import { log } from "./logger.ts";
 import { PlaybackBuffer, type TimeRange } from "./playbackBuffer.ts";
 
 const LIBAV_VERSION = "6.11.9.0.2";
@@ -23,10 +24,30 @@ function assetsPrefix(): string {
 async function loadLibAV(): Promise<LibAVInstance> {
   if (!libavModulePromise) {
     const moduleUrl = `${assetsPrefix()}libav/${LIBAV_VERSION}/libav-webcodecs.mjs`;
+    log.info("libav", "loading module", { moduleUrl, version: LIBAV_VERSION });
+    const started = Date.now();
     // Keep the URL opaque to the bundler: libav.js loads its worker and wasm
     // relative to this module's URL, so those files must stay separate assets.
     const importer = new Function("url", "return import(url)") as (url: string) => Promise<{ default: any }>;
-    libavModulePromise = importer(moduleUrl).then((mod) => mod.default.LibAV());
+    libavModulePromise = importer(moduleUrl)
+      .then((mod) => {
+        log.debug("libav", "module imported", { ms: Date.now() - started });
+        return mod.default.LibAV();
+      })
+      .then((libav) => {
+        log.info("libav", "initialized", { ms: Date.now() - started });
+        return libav;
+      })
+      .catch((err) => {
+        log.error("libav", "failed to load module", {
+          moduleUrl,
+          ms: Date.now() - started,
+          error: err,
+        });
+        throw err;
+      });
+  } else {
+    log.debug("libav", "reusing loaded module");
   }
   return libavModulePromise;
 }
@@ -210,6 +231,11 @@ export class Fmp4Segmenter {
       const header = this.peekHeader();
       if (!header) return;
       if (header.size < header.headerSize) {
+        log.error("segmenter", "invalid MP4 box size", {
+          type: header.type,
+          size: header.size,
+          headerSize: header.headerSize,
+        });
         throw new Error(`Invalid MP4 box size (${header.type}: ${header.size})`);
       }
       if (this.bufferedLength < header.size) return;
@@ -273,6 +299,10 @@ export class Fmp4Segmenter {
           this.initSent = true;
           const init = concatBytes(this.initParts);
           this.initParts = [];
+          log.debug("segmenter", "init segment", {
+            bytes: init.length,
+            timescales: Array.from(this.timescales.entries()),
+          });
           this.onSegment({ kind: "init", data: init, start: null, end: null });
         }
       }
@@ -288,6 +318,12 @@ export class Fmp4Segmenter {
       const timing = parseMoofTiming(this.fragmentParts[0], this.timescales);
       const data = concatBytes(this.fragmentParts);
       this.fragmentParts = [];
+      log.debug("segmenter", "media segment", {
+        bytes: data.length,
+        start: timing ? timing.start : null,
+        end: timing ? timing.end : null,
+        parsed: timing !== null,
+      });
       this.onSegment({
         kind: "media",
         data,
@@ -312,9 +348,11 @@ class MseAppender {
   constructor(private readonly mediaSource: MediaSource, private readonly sourceBuffer: SourceBuffer) {
     sourceBuffer.addEventListener("updateend", () => {
       this.appending = false;
+      log.debug("mse", "updateend", { queue: this.queue.length, buffered: this.buffered() });
       this.pump();
     });
     sourceBuffer.addEventListener("error", () => {
+      log.error("mse", "SourceBuffer error event");
       this.fail(new Error("MSE SourceBuffer error"));
     });
   }
@@ -323,6 +361,12 @@ class MseAppender {
     if (this.failed) throw this.failed;
     if (!data.length) return;
     this.queue.push({ kind: "append", data });
+    log.debug("mse", "queue append", {
+      bytes: data.length,
+      queue: this.queue.length,
+      updating: this.appending,
+      buffered: this.buffered(),
+    });
     this.pump();
   }
 
@@ -330,6 +374,7 @@ class MseAppender {
     if (this.failed) throw this.failed;
     if (!(end > start)) return;
     this.queue.push({ kind: "remove", start, end });
+    log.debug("mse", "queue remove", { start, end, queue: this.queue.length });
     this.pump();
   }
 
@@ -337,6 +382,7 @@ class MseAppender {
     if (this.failed) throw this.failed;
     if (!Number.isFinite(offset)) return;
     this.queue.push({ kind: "offset", offset });
+    log.debug("mse", "queue timestampOffset", { offset, queue: this.queue.length });
     this.pump();
   }
 
@@ -360,8 +406,10 @@ class MseAppender {
       const next = this.queue.shift()!;
       if (next.kind === "offset") {
         try {
+          log.debug("mse", "set timestampOffset", { offset: next.offset });
           this.sourceBuffer.timestampOffset = next.offset;
         } catch (err) {
+          log.error("mse", "failed to set timestampOffset", { offset: next.offset, error: err });
           this.fail(err instanceof Error ? err : new Error(String(err)));
           return;
         }
@@ -369,9 +417,18 @@ class MseAppender {
       }
       this.appending = true;
       try {
-        if (next.kind === "append") this.sourceBuffer.appendBuffer(next.data);
-        else this.sourceBuffer.remove(next.start, next.end);
+        if (next.kind === "append") {
+          log.debug("mse", "appendBuffer", {
+            bytes: next.data.length,
+            timestampOffset: this.sourceBuffer.timestampOffset,
+          });
+          this.sourceBuffer.appendBuffer(next.data);
+        } else {
+          log.debug("mse", "remove", { start: next.start, end: next.end });
+          this.sourceBuffer.remove(next.start, next.end);
+        }
       } catch (err) {
+        log.error("mse", "source buffer operation failed", { operation: next.kind, error: err });
         this.fail(err instanceof Error ? err : new Error(String(err)));
       }
       return;
@@ -384,6 +441,7 @@ class MseAppender {
   }
 
   private fail(err: Error): void {
+    log.error("mse", "appender failed", { error: err, queue: this.queue.length });
     this.failed = err;
     this.queue = [];
     const waiters = this.waiters;
@@ -401,7 +459,10 @@ class MseAppender {
   async finish(): Promise<void> {
     await this.drain();
     if (this.mediaSource.readyState === "open") {
+      log.info("mse", "endOfStream", { buffered: this.buffered() });
       this.mediaSource.endOfStream();
+    } else {
+      log.debug("mse", "skip endOfStream", { readyState: this.mediaSource.readyState });
     }
   }
 }
@@ -451,6 +512,31 @@ async function mseCodecString(libav: LibAVInstance, stream: any): Promise<string
   }
 
   return null;
+}
+
+function streamTypeName(libav: LibAVInstance, type: number): string {
+  if (type === libav.AVMEDIA_TYPE_VIDEO) return "video";
+  if (type === libav.AVMEDIA_TYPE_AUDIO) return "audio";
+  if (type === libav.AVMEDIA_TYPE_SUBTITLE) return "subtitle";
+  return `type:${type}`;
+}
+
+export interface MediaErrorDetails {
+  code: number;
+  message: string;
+  networkState: number;
+  readyState: number;
+}
+
+export function mediaErrorInfo(media: HTMLMediaElement): MediaErrorDetails | null {
+  const error = media.error;
+  if (!error) return null;
+  return {
+    code: error.code,
+    message: error.message,
+    networkState: media.networkState,
+    readyState: media.readyState,
+  };
 }
 
 export function decodeSubtitleText(codecName: string, data: Bytes): string {
@@ -516,11 +602,40 @@ export async function startMatroskaPlayback(
 ): Promise<void> {
   const setStatus = (text: string | null) => callbacks.onStatus?.(text);
 
+  log.info("remux", "start playback", {
+    url,
+    mediaTag: media.tagName,
+    preload: media.preload,
+    byteCacheBytes: BYTE_CACHE_BYTES,
+    bufferOptions: BUFFER_OPTIONS,
+    userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+  });
+
   setStatus("Preparing Matroska remux…");
+  log.debug("remux", "requesting HEAD", { url });
+  const headStarted = Date.now();
   const head = await fetch(url, { method: "HEAD" });
-  if (!head.ok) throw new Error(`HEAD failed: ${head.status}`);
+  log.debug("remux", "HEAD response", {
+    status: head.status,
+    ok: head.ok,
+    ms: Date.now() - headStarted,
+    contentLength: head.headers.get("content-length"),
+    acceptRanges: head.headers.get("accept-ranges"),
+    contentType: head.headers.get("content-type"),
+  });
+  if (!head.ok) {
+    log.error("remux", "HEAD request failed", { url, status: head.status });
+    throw new Error(`HEAD failed: ${head.status}`);
+  }
   const size = Number(head.headers.get("content-length"));
-  if (!Number.isFinite(size) || size <= 0) throw new Error("Missing content-length for range playback");
+  if (!Number.isFinite(size) || size <= 0) {
+    log.error("remux", "missing or invalid content-length", {
+      url,
+      contentLength: head.headers.get("content-length"),
+    });
+    throw new Error("Missing content-length for range playback");
+  }
+  log.info("remux", "remote file size", { url, size });
 
   const libav = await loadLibAV();
   let fmtCtx = 0;
@@ -532,72 +647,167 @@ export async function startMatroskaPlayback(
   const seenCues = new Set<string>();
 
   const byteCache = new ByteRangeCache(BYTE_CACHE_BYTES, async (start, end) => {
-    const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
-    if (!res.ok) throw new Error(`Range request failed: ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
+    const range = `bytes=${start}-${end - 1}`;
+    const started = Date.now();
+    log.debug("net", "range request", { url, range });
+    const res = await fetch(url, { headers: { Range: range } });
+    if (!res.ok) {
+      log.error("net", "range request failed", {
+        range,
+        status: res.status,
+        statusText: res.statusText,
+        ms: Date.now() - started,
+      });
+      throw new Error(`Range request failed: ${res.status}`);
+    }
+    const data = new Uint8Array(await res.arrayBuffer());
+    log.debug("net", "range response", {
+      range,
+      status: res.status,
+      bytes: data.length,
+      ms: Date.now() - started,
+      contentRange: res.headers.get("content-range"),
+    });
+    return data;
   });
 
   try {
     media.setAttribute("preload", "metadata");
+    log.debug("remux", "creating MediaSource", { url });
     const mediaSource = new MediaSource();
     await new Promise<void>((resolve, reject) => {
       const onOpen = () => {
         mediaSource.removeEventListener("sourceopen", onOpen);
+        log.debug("remux", "MediaSource sourceopen", { readyState: mediaSource.readyState });
         resolve();
       };
       mediaSource.addEventListener("sourceopen", onOpen, { once: true });
-      mediaSource.addEventListener("error", () => reject(new Error("MediaSource error")), { once: true });
+      mediaSource.addEventListener(
+        "error",
+        () => {
+          log.error("remux", "MediaSource error", { readyState: mediaSource.readyState });
+          reject(new Error("MediaSource error"));
+        },
+        { once: true },
+      );
       media.src = URL.createObjectURL(mediaSource);
+      log.debug("remux", "media.src set to MediaSource URL", { src: media.src });
     });
 
     await libav.mkblockreaderdev("input.mkv", size);
+    log.debug("remux", "block reader device created", { name: "input.mkv", size });
     libav.onblockread = async (name: string, position: number, length: number) => {
       const available = Math.max(0, size - position);
       const want = Math.min(Math.max(length, 1), available);
       if (want <= 0) {
+        log.debug("blockreader", "read at EOF", { name, position, length });
         await libav.ff_block_reader_dev_send(name, position, new Uint8Array(0));
         return;
       }
+      const started = Date.now();
       const buf = await byteCache.read(position, want);
+      log.debug("blockreader", "served read", {
+        name,
+        position,
+        requested: length,
+        want,
+        served: buf.length,
+        ms: Date.now() - started,
+        cacheBytes: byteCache.bytesCached,
+      });
       await libav.ff_block_reader_dev_send(name, position, buf);
     };
 
+    log.debug("remux", "opening demuxer", { name: "input.mkv", size });
+    const demuxStarted = Date.now();
     const [demuxer, streams] = await libav.ff_init_demuxer_file("input.mkv");
     fmtCtx = demuxer;
+    const streamSummaries = await Promise.all(
+      streams.map(async (stream: any) => ({
+        index: stream.index,
+        type: streamTypeName(libav, stream.codec_type),
+        codecId: stream.codec_id,
+        codec: await libav.avcodec_get_name(stream.codec_id),
+        timeBase: `${stream.time_base_num}/${stream.time_base_den}`,
+        language: stream.metadata?.language ?? "",
+        title: stream.metadata?.title ?? "",
+      })),
+    );
+    log.info("demux", "demuxer opened", { ms: Date.now() - demuxStarted, streams: streamSummaries });
 
     const videoStream = streams.find((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_VIDEO);
     audioTrack = streams.find((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
     const subtitleStreams = streams.filter((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_SUBTITLE);
+    log.debug("demux", "stream candidates", {
+      videoIndex: videoStream?.index ?? null,
+      audioIndex: audioTrack?.index ?? null,
+      subtitleIndexes: subtitleStreams.map((stream: any) => stream.index),
+    });
 
-    if (!videoStream && !audioTrack) throw new Error("No playable video or audio stream found");
+    if (!videoStream && !audioTrack) {
+      log.error("demux", "no playable video or audio stream", { streams: streamSummaries });
+      throw new Error("No playable video or audio stream found");
+    }
 
     const videoCodec = videoStream ? await mseCodecString(libav, videoStream) : null;
     if (videoStream && !videoCodec) {
       const name = await libav.avcodec_get_name(videoStream.codec_id);
+      log.error("remux", "unsupported video codec", { index: videoStream.index, codec: name });
       throw new Error(`Video codec not supported for remux: ${name}`);
+    }
+    if (videoStream) {
+      log.info("remux", "video codec selected", {
+        index: videoStream.index,
+        codec: await libav.avcodec_get_name(videoStream.codec_id),
+        mseCodec: videoCodec,
+      });
     }
 
     let audioCodec: string | null = null;
     if (audioTrack) {
+      const name = await libav.avcodec_get_name(audioTrack.codec_id);
       audioCodec = await mseCodecString(libav, audioTrack);
       if (!audioCodec) {
-        const name = await libav.avcodec_get_name(audioTrack.codec_id);
-        console.warn(`Dropping unsupported audio track (${name})`);
+        log.warn("remux", "dropping unsupported audio track", {
+          index: audioTrack.index,
+          codec: name,
+          codecId: audioTrack.codec_id,
+        });
         audioTrack = null;
+      } else {
+        log.info("remux", "audio codec selected", {
+          index: audioTrack.index,
+          codec: name,
+          mseCodec: audioCodec,
+        });
       }
     }
 
     const selected: SelectedStream[] = [];
     if (videoStream && videoCodec) selected.push({ stream: videoStream, codec: videoCodec, type: "video" });
     if (audioTrack && audioCodec) selected.push({ stream: audioTrack, codec: audioCodec, type: "audio" });
-    if (selected.length === 0) throw new Error("No MSE-compatible stream found");
+    if (selected.length === 0) {
+      log.error("remux", "no MSE-compatible stream found");
+      throw new Error("No MSE-compatible stream found");
+    }
+    log.info("remux", "streams selected", {
+      selected: selected.map((entry) => ({
+        index: entry.stream.index,
+        type: entry.type,
+        codec: entry.codec,
+      })),
+      audioDropped: audioTrack === null,
+    });
 
     const mimeType = `${selected.some((s) => s.type === "video") ? "video" : "audio"}/mp4; codecs="${selected.map((s) => s.codec).join(",")}"`;
-    if (!MediaSource.isTypeSupported(mimeType)) {
+    const mseSupported = MediaSource.isTypeSupported(mimeType);
+    log.info("remux", "MSE mime type", { mimeType, supported: mseSupported });
+    if (!mseSupported) {
       throw new Error(`Browser MSE does not support ${mimeType}`);
     }
 
     const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+    log.info("mse", "SourceBuffer created", { mimeType, mode: sourceBuffer.mode });
     const appender = new MseAppender(mediaSource, sourceBuffer);
     const playbackBuffer = new PlaybackBuffer(appender, BUFFER_OPTIONS);
 
@@ -605,11 +815,25 @@ export async function startMatroskaPlayback(
     for (let i = 0; i < subtitleStreams.length; i++) {
       const stream = subtitleStreams[i];
       const codecName = String(await libav.avcodec_get_name(stream.codec_id)).toLowerCase();
-      if (!["ass", "ssa", "subrip", "srt", "webvtt"].includes(codecName)) continue;
+      if (!["ass", "ssa", "subrip", "srt", "webvtt"].includes(codecName)) {
+        log.debug("subtitle", "skipping unsupported subtitle stream", {
+          index: stream.index,
+          codec: codecName,
+        });
+        continue;
+      }
       const lang = stream.metadata?.language || "";
       const label = stream.metadata?.title || lang || `Subtitles ${i + 1}`;
       const track = media.addTextTrack("subtitles", label, lang);
-      if (subtitleTracks.length === 0) track.mode = "showing";
+      const showing = subtitleTracks.length === 0;
+      if (showing) track.mode = "showing";
+      log.info("subtitle", "text track added", {
+        index: stream.index,
+        label,
+        lang,
+        codec: codecName,
+        showing,
+      });
       subtitleTracks.push({ stream, track, codecName });
     }
 
@@ -636,28 +860,49 @@ export async function startMatroskaPlayback(
     const onSegment = (segment: MediaSegment) => {
       setStatus(null);
       if (segment.kind !== "media") {
+        log.debug("muxer", "init segment received", { bytes: segment.data.length });
         appender.enqueue(segment.data);
         return;
       }
       if (restartNeedsOffset) {
         restartNeedsOffset = false;
         timelineOffset = pendingTiming ? pendingTiming.start : (seekTarget ?? 0);
+        log.info("muxer", "set timestampOffset for restarted muxer", {
+          offset: timelineOffset,
+          pendingTiming,
+          seekTarget,
+        });
         appender.setTimestampOffset(timelineOffset);
       }
       let start: number;
       let end: number;
+      let timingSource: "moof" | "pending" | "fallback";
       if (segment.start === null || segment.end === null) {
         if (pendingTiming) {
           start = pendingTiming.start;
           end = pendingTiming.end;
+          timingSource = "pending";
         } else {
           start = lastSegmentEnd;
           end = lastSegmentEnd + 0.001;
+          timingSource = "fallback";
         }
       } else {
         start = segment.start + timelineOffset;
         end = segment.end + timelineOffset;
+        timingSource = "moof";
       }
+      log.debug("muxer", "media segment", {
+        bytes: segment.data.length,
+        timingSource,
+        parsedStart: segment.start,
+        parsedEnd: segment.end,
+        start,
+        end,
+        timelineOffset,
+        pendingTiming,
+        bytesBuffered: playbackBuffer.bytesBuffered,
+      });
       pendingTiming = null;
       if (end <= start) end = start + 0.001;
       lastSegmentEnd = Math.max(lastSegmentEnd, end);
@@ -676,6 +921,12 @@ export async function startMatroskaPlayback(
     const playhead = (): number => (seekTarget !== null ? seekTarget : readNativeTime());
 
     const finishSeek = (target: number): void => {
+      log.info("seek", "finish seek", {
+        target,
+        nativeTime: readNativeTime(),
+        buffered: playbackBuffer.buffered(),
+        bytesBuffered: playbackBuffer.bytesBuffered,
+      });
       seekTarget = null;
       seekRestarted = false;
       playbackBuffer.setPlayhead(target);
@@ -683,18 +934,33 @@ export async function startMatroskaPlayback(
     };
 
     const requestSeek = (target: number): void => {
-      if (!Number.isFinite(target) || target < 0) return;
+      if (!Number.isFinite(target) || target < 0) {
+        log.warn("seek", "ignoring invalid seek target", { target });
+        return;
+      }
+      log.info("seek", "request seek", {
+        target,
+        nativeTime: readNativeTime(),
+        seekTarget,
+        seekRestarted,
+        producedAny,
+        buffered: playbackBuffer.buffered(),
+        bytesBuffered: playbackBuffer.bytesBuffered,
+      });
       if (!producedAny && target <= 0.05 && seekTarget === null && !seekRestarted) {
+        log.debug("seek", "initial seek to 0 before first segment", { target });
         writeNativeTime(0);
         return;
       }
       playbackBuffer.setPlayhead(target);
       if (playbackBuffer.contains(target)) {
+        log.debug("seek", "target already buffered; seeking element directly", { target });
         seekTarget = null;
         seekRestarted = false;
         writeNativeTime(target);
         return;
       }
+      log.debug("seek", "target not buffered; scheduling demuxer restart", { target });
       seekTarget = target;
       seekRestarted = false;
       // The element clamps this to the nearest seekable range; the producer
@@ -703,6 +969,7 @@ export async function startMatroskaPlayback(
     };
 
     if (nativeCurrentTime?.get && nativeCurrentTime.set) {
+      log.debug("seek", "installing currentTime interception");
       Object.defineProperty(media, "currentTime", {
         configurable: true,
         enumerable: true,
@@ -713,23 +980,37 @@ export async function startMatroskaPlayback(
           requestSeek(Number(value));
         },
       });
+    } else {
+      log.warn("seek", "currentTime descriptor unavailable; seek interception disabled");
     }
 
     async function openMuxer(): Promise<void> {
       muxerFilename = `output-${++muxerGeneration}.mp4`;
+      log.info("muxer", "open", {
+        generation: muxerGeneration,
+        filename: muxerFilename,
+        streamCount: streamCtxs.length,
+        movflags,
+      });
+      const started = Date.now();
       const result = await libav.ff_init_muxer(
         { filename: muxerFilename, format_name: "mp4", open: true, device: true, codecpars: true },
         streamCtxs,
       );
       oc = result[0];
       pb = result[2];
+      log.debug("muxer", "muxer context created", { oc, pb, ms: Date.now() - started });
       segmenter = new Fmp4Segmenter(onSegment);
       libav.onwrite = (_name: string, _position: number, buffer: Uint8Array) => {
         segmenter?.push(new Uint8Array(buffer) as Bytes);
       };
       const optResult = await libav.av_opt_set(oc, "movflags", movflags, libav.AV_OPT_SEARCH_CHILDREN);
-      if (optResult < 0) throw new Error(`Failed to set movflags (${optResult})`);
+      if (optResult < 0) {
+        log.error("muxer", "failed to set movflags", { optResult, movflags });
+        throw new Error(`Failed to set movflags (${optResult})`);
+      }
       await libav.avformat_write_header(oc, 0);
+      log.info("muxer", "header written", { filename: muxerFilename, ms: Date.now() - started });
     }
 
     async function closeMuxer(): Promise<void> {
@@ -740,43 +1021,74 @@ export async function startMatroskaPlayback(
       oc = 0;
       pb = 0;
       segmenter = null;
+      log.info("muxer", "close", { filename: oldFilename });
       try {
         await libav.ff_free_muxer(oldOc, oldPb);
-      } catch {
-        /* ignore */
+      } catch (err) {
+        log.debug("muxer", "ff_free_muxer failed", { filename: oldFilename, error: err });
       }
       // The muxer writer device stays registered in libav's in-memory FS;
       // remove it so later muxers with the same name cannot collide.
       try {
         await libav.unlink(oldFilename);
-      } catch {
-        /* ignore */
+      } catch (err) {
+        log.debug("muxer", "unlink failed", { filename: oldFilename, error: err });
       }
     }
 
     const seekStream = videoStream ?? audioTrack;
     async function seekDemuxer(target: number): Promise<void> {
-      if (!seekStream) return;
+      if (!seekStream) {
+        log.warn("seek", "no stream available for demuxer seek", { target });
+        return;
+      }
       const secondsPerTick = seekStream.time_base_num / seekStream.time_base_den;
       const ticks = Math.max(0, Math.round(target / secondsPerTick));
       const [lo, hi] = libav.f64toi64(ticks) as [number, number];
+      const started = Date.now();
+      log.debug("seek", "av_seek_frame", {
+        target,
+        ticks,
+        streamIndex: seekStream.index,
+        secondsPerTick,
+        flags: "BACKWARD",
+      });
       const ret = await libav.av_seek_frame(fmtCtx, seekStream.index, lo, hi, libav.AVSEEK_FLAG_BACKWARD);
-      if (ret < 0) throw new Error(`Seek failed (${ret})`);
+      if (ret < 0) {
+        log.error("seek", "av_seek_frame failed", { target, ticks, ret });
+        throw new Error(`Seek failed (${ret})`);
+      }
       await libav.avformat_flush(fmtCtx);
+      log.info("seek", "demuxer seeked", { target, ticks, ret, ms: Date.now() - started });
     }
 
     async function restartAt(target: number): Promise<void> {
+      const started = Date.now();
+      const bufferedBefore = playbackBuffer.buffered();
+      const bytesBefore = playbackBuffer.bytesBuffered;
+      log.info("seek", "restart playback at target", {
+        target,
+        bufferedBefore,
+        bytesBefore,
+        muxerGeneration,
+      });
       await appender.drain();
       const stale = playbackBuffer.forgetAll();
       await closeMuxer();
       eof = false;
       pendingTiming = null;
       await openMuxer();
+      log.debug("seek", "enqueue stale range removals", { stale });
       for (const range of stale) appender.enqueueRemove(range.start, range.end);
       await appender.drain();
       await seekDemuxer(target);
       restartNeedsOffset = true;
       playbackBuffer.setPlayhead(target);
+      log.info("seek", "restart complete", {
+        target,
+        staleRanges: stale.length,
+        ms: Date.now() - started,
+      });
     }
 
     function resolveSeekAtEof(): void {
@@ -792,18 +1104,49 @@ export async function startMatroskaPlayback(
         const limit = lastSegmentEnd > 0 ? lastSegmentEnd : 0;
         position = Math.min(position, Math.max(0, limit - 0.05));
       }
+      log.warn("seek", "producer reached EOF before covering seek target", {
+        seekTarget,
+        position,
+        buffered,
+        lastSegmentEnd,
+        bytesBuffered: playbackBuffer.bytesBuffered,
+      });
       seekTarget = null;
       seekRestarted = false;
       playbackBuffer.setPlayhead(position);
       writeNativeTime(position);
     }
 
+    let waitingForRoom = false;
+    let waitStartedAt = 0;
     async function waitForRoom(): Promise<void> {
       for (;;) {
         if (media.error) return;
         if (seekTarget !== null && !seekRestarted) return;
         playbackBuffer.setPlayhead(playhead());
-        if (playbackBuffer.shouldProduce()) return;
+        if (playbackBuffer.shouldProduce()) {
+          if (waitingForRoom) {
+            waitingForRoom = false;
+            log.info("buffer", "resume production", {
+              waitedMs: Date.now() - waitStartedAt,
+              playhead: playhead(),
+              buffered: playbackBuffer.buffered(),
+              bytesBuffered: playbackBuffer.bytesBuffered,
+            });
+          }
+          return;
+        }
+        if (!waitingForRoom) {
+          waitingForRoom = true;
+          waitStartedAt = Date.now();
+          log.info("buffer", "pause production (high water or byte budget)", {
+            playhead: playhead(),
+            buffered: playbackBuffer.buffered(),
+            bytesBuffered: playbackBuffer.bytesBuffered,
+            highWaterSeconds: BUFFER_OPTIONS.highWaterSeconds,
+            maxBytes: BUFFER_OPTIONS.maxBytes,
+          });
+        }
         await sleep(100);
       }
     }
@@ -812,15 +1155,24 @@ export async function startMatroskaPlayback(
     pkt = await libav.av_packet_alloc();
 
     setStatus("Buffering…");
+    log.info("remux", "producer loop started", { url, size });
 
     for (;;) {
-      if (media.error) throw new Error("Media element error");
+      if (media.error) {
+        log.error("remux", "media element error", { error: mediaErrorInfo(media) });
+        throw new Error("Media element error");
+      }
 
       if (seekTarget !== null) {
         const target = seekTarget;
         if (playbackBuffer.contains(target)) {
+          log.debug("seek", "buffered data now covers seek target", {
+            target,
+            buffered: playbackBuffer.buffered(),
+          });
           finishSeek(target);
         } else if (!seekRestarted) {
+          log.debug("seek", "starting demuxer restart for seek target", { target });
           await restartAt(target);
           if (seekTarget === target) seekRestarted = true;
           continue;
@@ -833,12 +1185,27 @@ export async function startMatroskaPlayback(
       }
 
       await waitForRoom();
-      if (media.error) throw new Error("Media element error");
+      if (media.error) {
+        log.error("remux", "media element error after wait", { error: mediaErrorInfo(media) });
+        throw new Error("Media element error");
+      }
       if (seekTarget !== null && !seekRestarted) continue;
 
       playbackBuffer.setPlayhead(playhead());
 
+      const readStarted = Date.now();
       const [res, packets] = await libav.ff_read_frame_multi(fmtCtx, pkt, { limit: 256 * 1024 });
+      const packetCounts: Record<string, number> = {};
+      for (const [indexKey, batch] of Object.entries(packets as Record<string, any[]>)) {
+        packetCounts[indexKey] = batch.length;
+      }
+      log.debug("demux", "read batch", {
+        res,
+        ms: Date.now() - readStarted,
+        packets: packetCounts,
+        seekTarget,
+        playhead: playhead(),
+      });
       const outPackets: any[] = [];
 
       for (const [indexKey, batch] of Object.entries(packets as Record<string, any[]>)) {
@@ -849,14 +1216,27 @@ export async function startMatroskaPlayback(
           const timeBase = stream.time_base_num / stream.time_base_den;
           for (const packet of batch) {
             const text = decodeSubtitleText(subTrack.codecName, packet.data);
-            if (!text) continue;
+            if (!text) {
+              log.debug("subtitle", "empty cue text skipped", { streamIndex: inputIndex, pts: packet.pts });
+              continue;
+            }
             const start = Math.max(0, (packet.pts ?? 0) * timeBase);
             const duration = (packet.duration ?? 0) * timeBase;
             const end = start + (duration > 0 ? duration : 3);
             const key = `${subTrack.stream.index}|${start.toFixed(3)}|${end.toFixed(3)}|${text}`;
-            if (seenCues.has(key)) continue;
+            if (seenCues.has(key)) {
+              log.debug("subtitle", "duplicate cue skipped", { streamIndex: inputIndex, start, end });
+              continue;
+            }
             seenCues.add(key);
             subTrack.track.addCue(new VTTCue(start, end, text));
+            log.debug("subtitle", "cue added", {
+              streamIndex: inputIndex,
+              label: subTrack.track.label,
+              start,
+              end,
+              text: text.length > 80 ? `${text.slice(0, 80)}…` : text,
+            });
           }
           continue;
         }
@@ -876,33 +1256,72 @@ export async function startMatroskaPlayback(
           : timing;
       }
 
-      if (outPackets.length) await libav.ff_write_multi(oc, pkt, outPackets);
+      if (outPackets.length) {
+        log.debug("muxer", "writing packets", {
+          count: outPackets.length,
+          timing,
+          pendingTiming,
+        });
+        const writeStarted = Date.now();
+        await libav.ff_write_multi(oc, pkt, outPackets);
+        log.debug("muxer", "packets written", {
+          count: outPackets.length,
+          ms: Date.now() - writeStarted,
+        });
+      }
 
       if (res === libav.AVERROR_EOF) {
+        log.info("demux", "reached EOF", {
+          outPackets: outPackets.length,
+          lastSegmentEnd,
+          bytesBuffered: playbackBuffer.bytesBuffered,
+          buffered: playbackBuffer.buffered(),
+          seekTarget,
+        });
         await libav.av_write_trailer(oc);
         await appender.finish();
         if (seekTarget !== null) resolveSeekAtEof();
         eof = true;
+        log.debug("demux", "producer waiting at EOF", { seekTarget });
         continue;
       }
-      if (res !== -libav.EAGAIN && res < 0) throw new Error(`Demux error: ${res}`);
+      if (res !== -libav.EAGAIN && res < 0) {
+        log.error("demux", "demux error", { res, seekTarget, playhead: playhead() });
+        throw new Error(`Demux error: ${res}`);
+      }
+      if (res === -libav.EAGAIN) {
+        log.debug("demux", "EAGAIN from demuxer", { outPackets: outPackets.length });
+      }
 
       await appender.drain();
       playbackBuffer.setPlayhead(playhead());
       await playbackBuffer.evict();
+      log.debug("remux", "loop tick", {
+        playhead: playhead(),
+        buffered: playbackBuffer.buffered(),
+        bytesBuffered: playbackBuffer.bytesBuffered,
+        cacheBytes: byteCache.bytesCached,
+      });
     }
   } finally {
+    log.debug("remux", "cleaning up playback session", {
+      url,
+      hasPacket: !!pkt,
+      hasDemuxer: !!fmtCtx,
+      hasMuxer: !!oc,
+    });
     try {
       if (pkt) await libav.av_packet_free_js(pkt);
-    } catch { /* ignore */ }
+    } catch (err) { log.debug("remux", "av_packet_free_js failed", { error: err }); }
     try {
       if (fmtCtx) await libav.avformat_close_input_js(fmtCtx);
-    } catch { /* ignore */ }
+    } catch (err) { log.debug("remux", "avformat_close_input_js failed", { error: err }); }
     try {
       if (oc) await libav.ff_free_muxer(oc, pb);
-    } catch { /* ignore */ }
+    } catch (err) { log.debug("remux", "ff_free_muxer failed", { error: err }); }
     try {
       libav.terminate?.();
-    } catch { /* ignore */ }
+    } catch (err) { log.debug("remux", "libav terminate failed", { error: err }); }
+    log.info("remux", "playback session ended", { url });
   }
 }

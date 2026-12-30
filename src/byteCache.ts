@@ -1,3 +1,5 @@
+import { log } from "./logger.ts";
+
 export type RangeFetcher = (start: number, end: number) => Promise<Uint8Array>;
 
 interface CacheChunk {
@@ -40,19 +42,67 @@ export class ByteRangeCache {
   private async readNow(offset: number, length: number): Promise<Uint8Array> {
     const end = offset + length;
     if (length > this.maxBytes) {
+      const started = Date.now();
+      log.debug("byteCache", "range exceeds cache budget; bypassing cache", {
+        offset,
+        length,
+        maxBytes: this.maxBytes,
+      });
       const data = await this.fetchRange(offset, end);
-      return data.subarray(0, Math.min(data.length, length));
+      const result = data.subarray(0, Math.min(data.length, length));
+      log.debug("byteCache", "bypass read done", {
+        offset,
+        length,
+        served: result.length,
+        ms: Date.now() - started,
+      });
+      return result;
     }
 
-    for (const [start, stop] of this.missingRanges(offset, end)) {
+    const missing = this.missingRanges(offset, end);
+    if (missing.length === 0) {
+      log.debug("byteCache", "cache hit", { offset, length, cached: this.totalBytes });
+    } else {
+      log.debug("byteCache", "cache miss", { offset, length, missing, cached: this.totalBytes });
+    }
+
+    for (const [start, stop] of missing) {
+      const started = Date.now();
+      log.debug("byteCache", "fetch range", {
+        start,
+        stop,
+        bytes: stop - start,
+        cached: this.totalBytes,
+      });
       const data = await this.fetchRange(start, stop);
-      if (!data.length) break;
+      if (!data.length) {
+        log.debug("byteCache", "fetch returned empty range", { start, stop });
+        break;
+      }
       const usable = data.subarray(0, Math.min(data.length, stop - start));
       this.insert(start, usable);
+      log.debug("byteCache", "fetched range", {
+        start,
+        stop,
+        got: data.length,
+        usable: usable.length,
+        short: usable.length < stop - start,
+        ms: Date.now() - started,
+        cached: this.totalBytes,
+      });
       if (data.length < stop - start) break;
     }
 
-    return this.assemble(offset, end);
+    const result = this.assemble(offset, end);
+    if (result.length < length) {
+      log.debug("byteCache", "short read", {
+        offset,
+        length,
+        served: result.length,
+        cached: this.totalBytes,
+      });
+    }
+    return result;
   }
 
   private missingRanges(start: number, end: number): [number, number][] {
@@ -99,6 +149,13 @@ export class ByteRangeCache {
     this.totalBytes += copy.length;
     this.mergeChunks();
     this.evictLru();
+    log.debug("byteCache", "cached chunk", {
+      start,
+      end: start + copy.length,
+      bytes: copy.length,
+      chunks: this.chunks.length,
+      cached: this.totalBytes,
+    });
   }
 
   private mergeChunks(): void {
@@ -132,6 +189,13 @@ export class ByteRangeCache {
       }
       const [removed] = this.chunks.splice(oldest, 1);
       this.totalBytes -= removed.data.length;
+      log.debug("byteCache", "evict lru chunk", {
+        start: removed.start,
+        end: removed.end,
+        bytes: removed.data.length,
+        cached: this.totalBytes,
+        maxBytes: this.maxBytes,
+      });
     }
   }
 }

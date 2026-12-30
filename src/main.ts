@@ -1,4 +1,5 @@
-import { startMatroskaPlayback } from "./remuxPlayer.ts";
+import { log } from "./logger.ts";
+import { mediaErrorInfo, startMatroskaPlayback } from "./remuxPlayer.ts";
 import {
   AUDIO_EXTENSIONS,
   VIDEO_EXTENSIONS,
@@ -36,6 +37,82 @@ const VIDEOJS_LOAD_TIMEOUT_MS = 15_000;
 const PARAMS = Object.fromEntries(new URLSearchParams(window.location.search).entries());
 const videoJsLoads = new Map<string, Promise<void>>();
 let lastVideoJsBase: string | null = null;
+
+window.addEventListener("error", (event) => {
+  log.error("app", "window error", {
+    message: event.message,
+    source: event.filename,
+    line: event.lineno,
+    column: event.colno,
+    error: event.error,
+  });
+});
+window.addEventListener("unhandledrejection", (event) => {
+  log.error("app", "unhandled rejection", { reason: event.reason });
+});
+
+const MEDIA_EVENT_NAMES = [
+  "loadstart",
+  "loadedmetadata",
+  "loadeddata",
+  "durationchange",
+  "canplay",
+  "canplaythrough",
+  "playing",
+  "pause",
+  "waiting",
+  "stalled",
+  "seeking",
+  "seeked",
+  "ended",
+  "emptied",
+  "abort",
+  "error",
+  "ratechange",
+];
+
+function mediaSnapshot(media: HTMLMediaElement): Record<string, unknown> {
+  const buffered: [number, number][] = [];
+  for (let i = 0; i < media.buffered.length; i++) {
+    buffered.push([
+      Number(media.buffered.start(i).toFixed(3)),
+      Number(media.buffered.end(i).toFixed(3)),
+    ]);
+  }
+  const seekable: [number, number][] = [];
+  for (let i = 0; i < media.seekable.length; i++) {
+    seekable.push([
+      Number(media.seekable.start(i).toFixed(3)),
+      Number(media.seekable.end(i).toFixed(3)),
+    ]);
+  }
+  return {
+    currentTime: Number(media.currentTime.toFixed(3)),
+    duration: Number.isFinite(media.duration) ? Number(media.duration.toFixed(3)) : String(media.duration),
+    paused: media.paused,
+    ended: media.ended,
+    readyState: media.readyState,
+    networkState: media.networkState,
+    playbackRate: media.playbackRate,
+    buffered,
+    seekable,
+    error: mediaErrorInfo(media),
+  };
+}
+
+function attachMediaLogging(media: HTMLMediaElement, label: string): void {
+  for (const eventName of MEDIA_EVENT_NAMES) {
+    media.addEventListener(eventName, () => {
+      const snapshot = mediaSnapshot(media);
+      if (eventName === "error") log.error("media", `${label} event: ${eventName}`, snapshot);
+      else if (eventName === "stalled" || eventName === "waiting") {
+        log.warn("media", `${label} event: ${eventName}`, snapshot);
+      } else {
+        log.debug("media", `${label} event: ${eventName}`, snapshot);
+      }
+    });
+  }
+}
 
 function videoJsBaseUrls(): string[] {
   const bases = [...VIDEOJS_CDN_BASES];
@@ -126,6 +203,12 @@ function renderIndex(data: DufsData): void {
   $app.replaceChildren();
 
   const paths = data.paths ?? [];
+  log.info("index", "render file list", {
+    href: data.href,
+    uriPrefix: data.uri_prefix,
+    count: paths.length,
+    query: PARAMS.q ?? null,
+  });
   if (paths.length === 0) {
     renderEmpty($app, PARAMS.q ? "No results" : "Empty folder");
     return;
@@ -189,6 +272,7 @@ function renderIndex(data: DufsData): void {
 }
 
 function loadVideoJsScript(src: string, tag: string): Promise<void> {
+  log.debug("videojs", "load script", { src, tag });
   return new Promise<void>((resolve, reject) => {
     const $script = document.createElement("script");
     $script.type = "module";
@@ -200,23 +284,35 @@ function loadVideoJsScript(src: string, tag: string): Promise<void> {
       $script.removeEventListener("error", onError);
     };
     const onLoad = () => {
+      log.debug("videojs", "script loaded; waiting for custom element", { src, tag });
       customElements.whenDefined(tag).then(() => {
         cleanup();
+        log.debug("videojs", "custom element defined", { tag });
         resolve();
       }, (err) => {
         cleanup();
+        log.warn("videojs", "custom element definition failed", { tag, error: err });
         reject(err);
       });
     };
     const onError = () => {
       cleanup();
       $script.remove();
-      reject(new Error(`Failed to load ${src}`));
+      const error = new Error(`Failed to load ${src}`);
+      log.warn("videojs", "script load failed", { src, tag, error });
+      reject(error);
     };
     const timer = window.setTimeout(() => {
       cleanup();
       $script.remove();
-      reject(new Error(`Timed out loading ${src}`));
+      const error = new Error(`Timed out loading ${src}`);
+      log.warn("videojs", "script load timed out", {
+        src,
+        tag,
+        timeoutMs: VIDEOJS_LOAD_TIMEOUT_MS,
+        error,
+      });
+      reject(error);
     }, VIDEOJS_LOAD_TIMEOUT_MS);
 
     $script.addEventListener("load", onLoad);
@@ -227,24 +323,36 @@ function loadVideoJsScript(src: string, tag: string): Promise<void> {
 
 function loadVideoJs(isAudio: boolean): Promise<void> {
   const tag = isAudio ? "audio-player" : "video-player";
-  if (customElements.get(tag)) return Promise.resolve();
+  if (customElements.get(tag)) {
+    log.debug("videojs", "custom element already loaded", { tag });
+    return Promise.resolve();
+  }
 
   let promise = videoJsLoads.get(tag);
-  if (promise) return promise;
+  if (promise) {
+    log.debug("videojs", "reusing in-flight load", { tag });
+    return promise;
+  }
 
   const file = isAudio ? "audio.js" : "video.js";
+  const bases = videoJsBaseUrls();
+  log.info("videojs", "loading player", { tag, isAudio, file, candidates: bases });
   const attempt = (async () => {
     const errors: unknown[] = [];
-    for (const base of videoJsBaseUrls()) {
+    for (const base of bases) {
+      const started = Date.now();
+      log.info("videojs", "trying source", { base, file });
       try {
         await loadVideoJsScript(`${base}${file}`, tag);
         lastVideoJsBase = base;
+        log.info("videojs", "loaded from source", { base, file, ms: Date.now() - started });
         return;
       } catch (err) {
-        console.error(err);
+        log.warn("videojs", "source failed", { base, file, ms: Date.now() - started, error: err });
         errors.push(err);
       }
     }
+    log.error("videojs", "all sources failed", { tag, file, errors });
     throw new Error(errors.map(String).join("; "));
   })();
   promise = attempt.catch((err) => {
@@ -256,6 +364,7 @@ function loadVideoJs(isAudio: boolean): Promise<void> {
 }
 
 function createVideoJsPlayer(url: string | null, isAudio: boolean): { $player: HTMLElement; $media: HTMLMediaElement } {
+  log.debug("media", "create player", { isAudio, url: url ?? "(MediaSource)" });
   const $player = document.createElement(isAudio ? "audio-player" : "video-player");
   $player.className = `media-player ${isAudio ? "audio" : "video"}`;
 
@@ -263,6 +372,7 @@ function createVideoJsPlayer(url: string | null, isAudio: boolean): { $player: H
   $skin.className = "media-skin";
 
   const $media = document.createElement(isAudio ? "audio" : "video") as HTMLMediaElement;
+  attachMediaLogging($media, isAudio ? "audio" : "video");
   if (url) $media.setAttribute("src", url);
   $media.setAttribute("playsinline", "");
   $media.setAttribute("preload", "metadata");
@@ -297,8 +407,17 @@ async function renderView(data: DufsData): Promise<void> {
   const ext = extName(baseName(url));
   const isAudio = AUDIO_EXTENSIONS.includes(ext);
   const isVideo = VIDEO_EXTENSIONS.includes(ext);
+  log.info("view", "render view", {
+    url,
+    ext,
+    isAudio,
+    isVideo,
+    dataHref: data.href,
+    dataKind: data.kind,
+  });
 
   if (!isAudio && !isVideo) {
+    log.info("view", "file is not a media file", { url, ext });
     renderEmpty($view, "This file is not a media file.");
     const $download = document.createElement("a");
     $download.href = url;
@@ -315,7 +434,7 @@ async function renderView(data: DufsData): Promise<void> {
   try {
     await loadVideoJs(isAudio);
   } catch (err) {
-    console.error(err);
+    log.error("view", "failed to load Video.js from all sources", { error: err });
     $status.textContent = "Failed to load Video.js from all sources.";
     return;
   }
@@ -335,7 +454,9 @@ async function renderView(data: DufsData): Promise<void> {
   $view.append($hint);
 
   if (isMatroska) {
+    log.info("view", "starting Matroska remux path", { url, isAudio, ext });
     const setStatus = (text: string | null) => {
+      log.debug("view", "status update", { text });
       if (text === null) {
         $status.classList.add("hidden");
         return;
@@ -344,10 +465,16 @@ async function renderView(data: DufsData): Promise<void> {
       $status.replaceChildren(document.createTextNode(text));
     };
     void startMatroskaPlayback($media, url, { onStatus: setStatus }).catch((err) => {
-      console.error(err);
+      log.error("view", "Matroska playback failed", {
+        url,
+        error: formatError(err),
+        rawError: err,
+      });
       setStatus(`Cannot play this Matroska file: ${formatError(err)}. `);
       $status.append($download.cloneNode(true));
     });
+  } else {
+    log.info("view", "using native media playback", { url, isAudio, ext });
   }
 }
 
@@ -364,6 +491,7 @@ function formatError(err: unknown): string {
 
 function renderUnsupported(data: DufsData): void {
   document.title = `${data.kind} ${data.href} - Dufs`;
+  log.info("app", "render unsupported page kind", { kind: data.kind, href: data.href });
   const $app = requireElement<HTMLElement>("app");
   $app.replaceChildren();
   renderEmpty($app, "This read-only frontend only renders the file list and view pages.");
@@ -372,6 +500,17 @@ function renderUnsupported(data: DufsData): void {
 async function initialize(): Promise<void> {
   const $template = requireElement<HTMLTemplateElement>("index-data");
   const data = JSON.parse(decodeBase64($template.innerHTML)) as DufsData;
+  log.info("app", "initialize", {
+    pageUrl: window.location.href,
+    dataKind: data.kind,
+    dataHref: data.href,
+    uriPrefix: data.uri_prefix,
+    pathCount: data.paths?.length ?? 0,
+    params: PARAMS,
+    userAgent: navigator.userAgent,
+    assetsPrefix: document.querySelector<HTMLMetaElement>('meta[name="dufs-assets-prefix"]')?.content ?? "",
+    logLevel: log.getLevel(),
+  });
   renderBreadcrumb(data);
 
   if (data.kind === "Index") {

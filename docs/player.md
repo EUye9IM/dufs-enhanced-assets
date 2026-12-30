@@ -54,6 +54,27 @@ seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
 字幕 cue 在解封装过程中按时间顺序添加并全程保留在内存中（文本量小）；seek 重新解封装时会用
 `stream index + start + end + text` 去重，避免重复添加同一 cue。
 
+## 日志
+
+前端没有服务端日志，排查依赖浏览器控制台和内存日志缓冲（`src/logger.ts`）。
+
+- 控制台输出格式为 `[dufs HH:MM:SS.mmm +相对启动秒数] LEVEL [tag] 消息 数据`；浏览器和 Bun
+  单测环境默认级别均为 `warn`，排查时用 URL 参数 `log=debug|info|warn|error|off` 覆盖（例如
+  `?view&log=debug`）。级别过滤在日志产生时生效，`dufsLog.setLevel()` 只影响之后的日志，需要
+  早期日志时应在加载页面时带 `log` 参数。
+- 日志覆盖页面初始化、Video.js 各 CDN 源尝试、`HEAD`/Range 请求、字节缓存命中与逐出、demuxer
+  流信息与编解码器选择、MSE `mimeType`/`SourceBuffer` 操作、fMP4 分片、缓冲决策与回收、seek
+  各阶段、字幕 cue 去重、媒体元素事件，以及全局 `error` / `unhandledrejection`。
+- 最近 5000 条日志保存在内存中，通过 `window.dufsLog` 访问：
+  - `dufsLog.dump()` 返回完整文本
+  - `await dufsLog.copy()` 复制到剪贴板
+  - `dufsLog.entries()` 返回结构化条目
+  - `dufsLog.clear()` 清空
+  - `dufsLog.setLevel("debug")` / `dufsLog.getLevel()` 运行时调整级别
+- 日志可能包含页面 URL、文件名、Range 区间和字幕 cue 文本片段（最多 80 字符）。
+- Bun 单测环境默认 `warn`，避免测试输出被调试日志淹没；需要观察时在测试里显式传入级别或调用
+  `log.setLevel("debug")`。
+
 ## 当前限制
 
 - 缓冲范围外的 seek 会丢弃已缓冲数据并从目标前的关键帧重新解封装，回看旧位置需要重新读取。

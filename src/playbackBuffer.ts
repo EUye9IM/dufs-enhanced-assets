@@ -1,3 +1,5 @@
+import { log } from "./logger.ts";
+
 export interface TimeRange {
   start: number;
   end: number;
@@ -40,6 +42,7 @@ interface ByteEntry {
 export class PlaybackBuffer {
   private playhead = 0;
   private entries: ByteEntry[] = [];
+  private lastProduceDecision = "";
 
   constructor(
     private readonly sink: BufferSink,
@@ -65,14 +68,43 @@ export class PlaybackBuffer {
   noteSegment(start: number, end: number, bytes: number): void {
     if (!(end > start) || !(bytes > 0)) return;
     this.entries.push({ start, end, bytes });
+    log.debug("buffer", "note segment", {
+      start,
+      end,
+      bytes,
+      entries: this.entries.length,
+      bytesBuffered: this.bytesBuffered,
+    });
   }
 
   shouldProduce(): boolean {
-    if (this.bytesBuffered >= this.options.maxBytes) return false;
     const buffered = this.sink.buffered();
-    if (buffered.length === 0) return true;
-    const end = buffered[buffered.length - 1].end;
-    return end - this.playhead < this.options.highWaterSeconds;
+    let produce = true;
+    let reason: string;
+    if (this.bytesBuffered >= this.options.maxBytes) {
+      produce = false;
+      reason = "max-bytes";
+    } else if (buffered.length === 0) {
+      reason = "empty";
+    } else {
+      const end = buffered[buffered.length - 1].end;
+      produce = end - this.playhead < this.options.highWaterSeconds;
+      reason = produce ? "room" : "high-water";
+    }
+    if (reason !== this.lastProduceDecision) {
+      this.lastProduceDecision = reason;
+      log.debug("buffer", "produce decision", {
+        produce,
+        reason,
+        playhead: this.playhead,
+        buffered,
+        bufferedEnd: buffered.length > 0 ? buffered[buffered.length - 1].end : null,
+        bytesBuffered: this.bytesBuffered,
+        maxBytes: this.options.maxBytes,
+        highWaterSeconds: this.options.highWaterSeconds,
+      });
+    }
+    return produce;
   }
 
   async evict(): Promise<void> {
@@ -89,6 +121,15 @@ export class PlaybackBuffer {
       if (range.start >= cutoff) break;
       const end = Math.min(range.end, cutoff);
       if (end <= range.start) continue;
+      log.debug("buffer", "evict range", {
+        start: range.start,
+        end,
+        cutoff,
+        overBudget,
+        playhead: this.playhead,
+        bytesBuffered: this.bytesBuffered,
+        maxBytes: this.options.maxBytes,
+      });
       await this.sink.remove(range.start, end);
       this.forgetRange(range.start, end);
     }
@@ -126,6 +167,7 @@ export class PlaybackBuffer {
   forgetAll(): TimeRange[] {
     const ranges = this.sink.buffered();
     this.entries = [];
+    log.debug("buffer", "forget all buffered ranges", { ranges, playhead: this.playhead });
     return ranges;
   }
 }

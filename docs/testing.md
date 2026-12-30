@@ -25,6 +25,7 @@ bun test
 当前覆盖：
 
 - `tests/utils.test.ts`：路径/扩展名/媒体判断/大小/时间/base64 工具函数
+- `tests/logger.test.ts`：日志级别过滤、时间戳与结构化数据格式、环形缓冲裁剪、`setLevel`
 - `tests/byteCache.test.ts`：字节区间缓存命中/合并/逐出/超限直读/EOF 短读/并发串行化
 - `tests/playbackBuffer.test.ts`：高水位与字节上限、缓冲回收与保留窗口、`forgetRange` 字节折算
 - `tests/remuxPlayer.test.ts`：
@@ -132,5 +133,9 @@ ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
    - 拖动进度条到未缓冲位置，页面能继续播放，且已缓冲范围外 seek 会重新出现从目标附近开始的
      Range 请求。
 9. 可选：在 Safari / Firefox 上重复第 4 步，记录差异。
+10. 打开浏览器控制台，默认只输出 `warn`/`error`；给页面 URL 加上 `log=debug`（如
+    `?view&log=debug`）后确认日志带 `[dufs 时间 +相对时间] LEVEL [tag]` 前缀，且覆盖 Range
+    请求、MSE append、缓冲回收和 seek 阶段；在控制台执行 `dufsLog.dump()` 或
+    `await dufsLog.copy()` 可导出最近 5000 条日志；加 `log=info` 可降低输出量。
 
 E2E 会依次尝试 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 加载 Video.js；离线环境按 `docs/deploy.md` 放置同源镜像。
