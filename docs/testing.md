@@ -27,6 +27,8 @@ bun test
 - `tests/utils.test.ts`：路径/扩展名/媒体判断/大小/时间/base64 工具函数
 - `tests/logger.test.ts`：日志级别过滤、时间戳与结构化数据格式、环形缓冲裁剪、`setLevel`
 - `tests/audioTracks.test.ts`：音轨列表初始化、切换通知、不支持音轨不可启用、重复选择无操作
+- `tests/subtitleTracks.test.ts`：字幕语言标签归一化、ISO 639-2 别名、浏览器语言顺序匹配、
+  default 回退/Off、忽略不支持轨道、Video.js track id 生成
 - `tests/byteCache.test.ts`：字节区间缓存命中/合并/逐出/超限直读/EOF 短读/并发串行化
 - `tests/playbackBuffer.test.ts`：高水位与字节上限、缓冲回收与保留窗口、`forgetRange` 字节折算
 - `tests/remuxPlayer.test.ts`：
@@ -128,6 +130,28 @@ ffmpeg -y -f lavfi -i testsrc=duration=20:size=320x180:rate=15 \
   /tmp/multi-codec.mkv
 ```
 
+生成带中文/英文/日文字幕和两条音轨的多字幕 MKV（用于验证字幕菜单与默认语言选择）：
+
+```bash
+printf '1\n00:00:00,500 --> 00:00:05,000\n你好，中文字幕\n' > /tmp/zh.srt
+printf '1\n00:00:00,500 --> 00:00:05,000\nHello, English subtitle\n' > /tmp/en.srt
+printf '1\n00:00:00,500 --> 00:00:05,000\nこんにちは、日本語字幕\n' > /tmp/ja.srt
+ffmpeg -y -f lavfi -i testsrc=duration=15:size=320x180:rate=15 \
+  -f lavfi -i sine=frequency=440:duration=15 \
+  -f lavfi -i sine=frequency=660:duration=15 \
+  -i /tmp/zh.srt -i /tmp/en.srt -i /tmp/ja.srt \
+  -map 0:v -map 1:a -map 2:a -map 3:s -map 4:s -map 5:s \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+  -c:a:0 aac -c:a:1 libopus \
+  -c:s:0 srt -c:s:1 srt -c:s:2 srt \
+  -metadata:s:a:0 language=eng -metadata:s:a:0 title="English AAC" \
+  -metadata:s:a:1 language=jpn -metadata:s:a:1 title="Japanese Opus" \
+  -metadata:s:s:0 language=chi -metadata:s:s:0 title="中文 (简体)" \
+  -metadata:s:s:1 language=eng -metadata:s:s:1 title="English" \
+  -metadata:s:s:2 language=jpn -metadata:s:s:2 title="日本語" \
+  /tmp/multi-sub.mkv
+```
+
 ### 检查步骤
 
 1. 把夹具放进 dufs 根目录，启动 dufs 并指向 `dist`。
@@ -157,10 +181,24 @@ ffmpeg -y -f lavfi -i testsrc=duration=20:size=320x180:rate=15 \
     请求、MSE append、缓冲回收和 seek 阶段；在控制台执行 `dufsLog.dump()` 或
     `await dufsLog.copy()` 可导出最近 5000 条日志；加 `log=info` 可降低输出量。
 11. 打开多编码 MKV（`multi-codec.mkv?view`）：
-    - Settings → Audio 中显示四条音轨，AAC/Opus/FLAC 可选（需浏览器支持对应 codec string），
+    - 控制栏有独立倍速按钮，菜单包含 `0.5× / 0.75× / 1× / 1.25× / 1.5× / 2× / 3×`，选择
+      `3×` 后 `playbackRate === 3`；
+    - 控制栏没有单独的 CC 按钮；齿轮菜单只显示 Subtitles 和 Audio（Speed 不在齿轮内）；
+    - 齿轮 → Audio 中显示四条音轨，AAC/Opus/FLAC 可选（需浏览器支持对应 codec string），
       AC3 置灰且点击无效；
     - 播放中依次切换到 Opus、FLAC、AAC，日志出现 `audio track switch requested` /
       `change SourceBuffer type`，`currentTime` 继续推进、未暂停、无 `video.error`，选中状态同步；
-    - 字幕菜单和其他行为不受影响。
+    - 齿轮 → Subtitles 可以打开，显示 Off。
+12. 打开多字幕 MKV（`multi-sub.mkv?view`）：
+    - 齿轮 → Subtitles 显示 Off、中文 (简体)、English、日本語，均可选择；
+    - 浏览器语言为 `zh-CN` 时默认选中中文 (简体)，播放到 0.5s 后 `TextTrack` 出现对应 cue；
+    - 切换到 English / 日本語后对应轨道 mode 变为 `showing`，cue 文本正确；
+    - 切换音轨后字幕选中状态和 cue 仍保留。
+13. 打开单字幕/单音轨 MKV（`long.mkv?view`）：
+    - 齿轮 → Audio 和 Subtitles 都可以打开；
+    - 唯一音轨、唯一字幕轨置灰不可选，点击无效；字幕默认按语言不匹配时选择 Off。
+14. 打开 `.mka`（`multi-audio.mka?view`）：
+    - 控制栏有独立倍速按钮，菜单含 `3×`；
+    - 齿轮菜单可打开，Audio 列表显示三条音轨，AC3 置灰，切换 AAC 音轨生效。
 
 E2E 会依次尝试 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 加载 Video.js；离线环境按 `docs/deploy.md` 放置同源镜像。

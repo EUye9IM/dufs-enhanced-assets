@@ -17,7 +17,9 @@
      **不依赖 WebCodecs，也不要求 HTTPS**。
 
   文件可播放性受 MSE 和浏览器支持范围限制。已实测 H.264 视频 + AAC/Opus/FLAC 音频；不支持
-  的音频编码会在 Audio 菜单中置灰，不支持的视频编码会报错。
+  的音频编码会在 Audio 菜单中置灰，不支持的视频编码会报错。播放器控制栏提供独立的倍速按钮
+  （0.5×–3×），设置齿轮菜单只包含 Subtitles 和 Audio 两个二级菜单，始终可以打开；只有一个
+  字幕轨或音轨时对应选项置灰不可选。
 
 ## 缓冲与 seek
 
@@ -47,9 +49,11 @@ seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
 
 ## 音轨选择
 
-Matroska 播放路径会列出所有音频流，并通过 Video.js 默认界面 Settings → Audio 菜单提供选择：
+Matroska 播放路径会列出所有音频流，并通过设置齿轮菜单的 Audio 二级菜单提供选择：
 
 - 每条音轨按 `title` / `language` 生成名称，并附带编码名；第一个可播放音轨默认选中。
+- Audio 菜单始终可以打开；只有一条音轨时该音轨选项置灰不可选，不隐藏菜单入口。
+- `.mka` 纯音频播放器使用自定义设置齿轮菜单显示 Audio 列表，倍速按钮仍独立显示。
 - codec string 支持 AAC（`mp4a.40.*`）、Opus、FLAC、MP3（`mp4a.40.34`）和 ALAC；最终是否可播
   由 `MediaSource.isTypeSupported()` 决定。libav MP4 muxer 当前可写入这些编码；AC3/EAC3 因
   `empty_moov` 写入失败暂未映射。
@@ -64,9 +68,16 @@ Matroska 播放路径会列出所有音频流，并通过 Video.js 默认界面 
 
 ## 字幕
 
-字幕流不会封装进 fMP4。前端从 Matroska demuxer 读取文本字幕包，挂到 `<video>` 的原生
-`TextTrack` / `VTTCue` 上，因此 Video.js 默认字幕菜单可以显示和切换。ASS/SSA 的 override
-标签会被剥离为纯文本；ASS 精确定位、样式、矢量绘制和位图字幕（PGS/VobSub）不会渲染。
+字幕流不会封装进 fMP4。前端为每条字幕流创建一个原生 `TextTrack`（`kind = "subtitles"`），
+通过设置齿轮菜单的 Subtitles 二级菜单选择；文本字幕包解码后以 `VTTCue` 挂到对应轨道上。
+Subtitles 菜单始终可以打开，包含 `Off` 和所有字幕轨；只有一条字幕轨时该轨置灰不可选。
+不支持的位图字幕轨以 `(CODEC, unsupported)` 占位项显示并置灰，不渲染。ASS/SSA 的 override
+标签会被剥离为纯文本；ASS 精确定位、样式和矢量绘制不会渲染。
+
+初始字幕轨按浏览器 `navigator.languages` 顺序匹配轨道 `language`：先精确匹配语言标签，再按
+主语言匹配（兼容 Matroska 的 `eng` / `chi` / `jpn` 等 ISO 639-2 代码与浏览器的 `en` / `zh` /
+`ja` 代码）；同一语言多条时优先 `default` 标记，其次按轨道顺序。没有匹配且没有 `default`
+标记时默认选择 `Off`。用户手动切换后，seek 或切换音轨不会重新套用默认语言。
 
 字幕 cue 在解封装过程中按时间顺序添加并全程保留在内存中（文本量小）；seek 重新解封装时会用
 `stream index + start + end + text` 去重，避免重复添加同一 cue。
@@ -81,7 +92,8 @@ Matroska 播放路径会列出所有音频流，并通过 Video.js 默认界面 
   早期日志时应在加载页面时带 `log` 参数。
 - 日志覆盖页面初始化、Video.js 各 CDN 源尝试、`HEAD`/Range 请求、字节缓存命中与逐出、demuxer
   流信息与编解码器选择、MSE `mimeType`/`SourceBuffer` 操作、fMP4 分片、缓冲决策与回收、seek
-  各阶段、字幕 cue 去重、音轨探测与切换、媒体元素事件，以及全局 `error` / `unhandledrejection`。
+  各阶段、字幕轨创建/默认语言选择/cue 去重、音轨探测与切换、播放器 UI 菜单装饰（`ui`）、
+  媒体元素事件，以及全局 `error` / `unhandledrejection`。
 - 最近 5000 条日志保存在内存中，通过 `window.dufsLog` 访问：
   - `dufsLog.dump()` 返回完整文本
   - `await dufsLog.copy()` 复制到剪贴板
@@ -97,8 +109,10 @@ Matroska 播放路径会列出所有音频流，并通过 Video.js 默认界面 
 - 缓冲范围外的 seek 会丢弃已缓冲数据并从目标前的关键帧重新解封装，回看旧位置需要重新读取。
 - 视频轨只选择第一条，不支持多视频轨切换。
 - 音频编码白名单为 AAC/Opus/FLAC/MP3/ALAC，实际能否播放由浏览器裁决；AC3/EAC3 尚未映射。
-  `.mka` 纯音频文件使用的 Video.js audio preset 没有 Audio 菜单，暂不显示音轨选择界面。
-- 只提取文本字幕（SRT/ASS/SSA/WebVTT 包），并降级为纯文本。
+- 只提取文本字幕（SRT/ASS/SSA/WebVTT 包），并降级为纯文本；位图字幕只显示置灰占位项。
+- libav.js 的 stream 信息不暴露容器 `default` disposition，字幕默认回退到 `Off`；语言匹配
+  仍按浏览器语言列表进行。
+- 字幕和音轨都只有一条时选项置灰不可选；`.mka` 的设置菜单只包含 Audio，不显示 Subtitles。
 - MSE 分片器会忽略 `mfra`/索引 box。
 - Video.js 依次从 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 镜像加载，客户端至少能访问其中一个。
 

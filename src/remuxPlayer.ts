@@ -2,6 +2,12 @@ import type { AudioTrackOption, AudioTracksInfo } from "./audioTracks.ts";
 import { ByteRangeCache } from "./byteCache.ts";
 import { log } from "./logger.ts";
 import { PlaybackBuffer, type TimeRange } from "./playbackBuffer.ts";
+import {
+  selectDefaultSubtitleTrack,
+  type SubtitleTrackOption,
+  type SubtitleTracksInfo,
+  videoJsTextTrackId,
+} from "./subtitleTracks.ts";
 
 const LIBAV_VERSION = "6.11.9.0.2";
 const BYTE_CACHE_BYTES = 16 * 1024 * 1024;
@@ -627,6 +633,7 @@ function batchTiming(packets: any[], selected: SelectedStream[]): TimeRange | nu
 export interface RemuxCallbacks {
   onStatus?: (text: string | null) => void;
   onAudioTracks?: (info: AudioTracksInfo) => void;
+  onSubtitleTracks?: (info: SubtitleTracksInfo) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -680,7 +687,9 @@ export async function startMatroskaPlayback(
   let oc = 0;
   let pb = 0;
   let pkt = 0;
-  const subtitleTracks: { stream: any; track: TextTrack; codecName: string }[] = [];
+  const subtitleTracks: { stream: any; track: TextTrack; codecName: string; menuId: string }[] = [];
+  const subtitleOptions: SubtitleTrackOption[] = [];
+  let selectedSubtitleId: string | null = null;
   const seenCues = new Set<string>();
 
   const byteCache = new ByteRangeCache(BYTE_CACHE_BYTES, async (start, end) => {
@@ -925,31 +934,68 @@ export async function startMatroskaPlayback(
     let currentMimeType = mimeType;
     const playbackBuffer = new PlaybackBuffer(appender, BUFFER_OPTIONS);
 
-    // Create subtitle tracks before playback so Video.js can expose them in its menu.
+    // Create one TextTrack per subtitle stream before playback so Video.js can
+    // expose every track (including unsupported placeholders) in its menu.
+    const textSubtitleCodecs = new Set(["ass", "ssa", "subrip", "srt", "webvtt", "text"]);
+    const createdSubtitleTracks: { track: TextTrack; menuId: string }[] = [];
     for (let i = 0; i < subtitleStreams.length; i++) {
       const stream = subtitleStreams[i];
       const codecName = String(await libav.avcodec_get_name(stream.codec_id)).toLowerCase();
-      if (!["ass", "ssa", "subrip", "srt", "webvtt"].includes(codecName)) {
-        log.debug("subtitle", "skipping unsupported subtitle stream", {
-          index: stream.index,
-          codec: codecName,
-        });
-        continue;
-      }
+      const supported = textSubtitleCodecs.has(codecName);
+      const reason = supported ? "" : `subtitle codec ${codecName} is not text-extractable`;
       const lang = stream.metadata?.language || "";
-      const label = stream.metadata?.title || lang || `Subtitles ${i + 1}`;
+      const labelBase = stream.metadata?.title || lang || `Subtitles ${i + 1}`;
+      const label = supported ? labelBase : `${labelBase} (${codecName.toUpperCase()}, unsupported)`;
       const track = media.addTextTrack("subtitles", label, lang);
-      const showing = subtitleTracks.length === 0;
-      if (showing) track.mode = "showing";
+      track.mode = "disabled";
+      const menuId = videoJsTextTrackId(i, lang, label);
+      subtitleOptions.push({
+        id: menuId,
+        streamIndex: stream.index,
+        label,
+        language: lang,
+        codec: codecName,
+        supported,
+        reason,
+      });
+      createdSubtitleTracks.push({ track, menuId });
+      if (supported) subtitleTracks.push({ stream, track, codecName, menuId });
       log.info("subtitle", "text track added", {
         index: stream.index,
+        menuId,
         label,
         lang,
         codec: codecName,
-        showing,
+        supported,
+        reason: reason || undefined,
       });
-      subtitleTracks.push({ stream, track, codecName });
+      if (!supported) {
+        log.warn("subtitle", "unsupported subtitle stream will be disabled", {
+          index: stream.index,
+          codec: codecName,
+        });
+      }
     }
+    const preferredLanguages =
+      typeof navigator !== "undefined"
+        ? (navigator.languages?.length ? navigator.languages : [navigator.language])
+        : [];
+    selectedSubtitleId = selectDefaultSubtitleTrack(subtitleOptions, preferredLanguages);
+    for (const entry of createdSubtitleTracks) {
+      entry.track.mode = entry.menuId === selectedSubtitleId ? "showing" : "disabled";
+    }
+    log.info("subtitle", "default subtitle selected", {
+      preferredLanguages,
+      selectedId: selectedSubtitleId,
+      selectedLabel: subtitleOptions.find((option) => option.id === selectedSubtitleId)?.label ?? "Off",
+      options: subtitleOptions.map((option) => ({
+        id: option.id,
+        label: option.label,
+        language: option.language,
+        codec: option.codec,
+        supported: option.supported,
+      })),
+    });
 
     const movflags = "+empty_moov+default_base_moof+frag_keyframe+separate_moof";
 
@@ -1326,6 +1372,14 @@ export async function startMatroskaPlayback(
         options: audioOptions,
       });
       callbacks.onAudioTracks({ options: audioOptions, selectedId: currentAudioId, select: selectAudioTrack });
+    }
+    if (callbacks.onSubtitleTracks) {
+      log.info("subtitle", "publishing subtitle track list", {
+        count: subtitleOptions.length,
+        selectedId: selectedSubtitleId,
+        options: subtitleOptions,
+      });
+      callbacks.onSubtitleTracks({ options: subtitleOptions, selectedId: selectedSubtitleId });
     }
 
     setStatus("Buffering…");

@@ -1,5 +1,6 @@
 import { MediaAudioTrackList } from "./audioTracks.ts";
 import { log } from "./logger.ts";
+import { installPlayerUi } from "./playerUi.ts";
 import { mediaErrorInfo, startMatroskaPlayback } from "./remuxPlayer.ts";
 import {
   AUDIO_EXTENSIONS,
@@ -403,75 +404,6 @@ function createVideoJsPlayer(
   return { $player, $media, $skin, audioTracks };
 }
 
-function watchAudioTrackMenu($skin: HTMLElement, audioTracks: MediaAudioTrackList): void {
-  const shadow = $skin.shadowRoot;
-  if (!shadow) {
-    log.warn("audio", "video skin shadow root unavailable; audio menu cannot be decorated");
-    return;
-  }
-  const apply = () => {
-    for (const item of shadow.querySelectorAll<HTMLElement>(
-      "media-audio-track-radio-group media-menu-radio-item",
-    )) {
-      const id = item.getAttribute("data-track");
-      if (!id) continue;
-      const supported = audioTracks.isSupported(id);
-      if (supported) {
-        if (item.hasAttribute("data-unsupported")) {
-          item.removeAttribute("data-unsupported");
-          item.removeAttribute("aria-disabled");
-          item.removeAttribute("title");
-          item.style.removeProperty("opacity");
-          item.style.removeProperty("cursor");
-        }
-        continue;
-      }
-      // Video.js resets the custom element's `disabled` property on every
-      // radio-group sync, so keep the visual and ARIA state on the element and
-      // veto activation in the capture-phase click handler below.
-      item.setAttribute("data-unsupported", "");
-      if (item.getAttribute("aria-disabled") !== "true") item.setAttribute("aria-disabled", "true");
-      item.setAttribute("title", "Unsupported audio codec");
-      item.style.opacity = "0.5";
-      item.style.cursor = "not-allowed";
-    }
-  };
-  let applyQueued = false;
-  const scheduleApply = () => {
-    if (applyQueued) return;
-    applyQueued = true;
-    requestAnimationFrame(() => {
-      applyQueued = false;
-      apply();
-    });
-  };
-  shadow.addEventListener(
-    "click",
-    (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const item = target?.closest("media-audio-track-radio-group media-menu-radio-item");
-      if (!item) return;
-      const id = item.getAttribute("data-track");
-      if (id && !audioTracks.isSupported(id)) {
-        log.debug("audio", "blocked click on unsupported audio track", { id });
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    },
-    true,
-  );
-  const observer = new MutationObserver(scheduleApply);
-  observer.observe(shadow, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["aria-disabled"],
-  });
-  audioTracks.addEventListener("change", scheduleApply);
-  apply();
-  log.debug("audio", "watching audio track menu for unsupported entries");
-}
-
 async function renderView(data: DufsData): Promise<void> {
   document.title = `View ${data.href} - Dufs`;
   const $app = requireElement<HTMLElement>("app");
@@ -531,7 +463,7 @@ async function renderView(data: DufsData): Promise<void> {
   );
   if (!isMatroska) $status.remove();
   $view.append($player);
-  if (audioTracks) watchAudioTrackMenu($skin, audioTracks);
+  const playerUi = installPlayerUi($skin, $media, audioTracks);
 
   const $hint = document.createElement("p");
   $hint.className = "hint";
@@ -566,6 +498,14 @@ async function renderView(data: DufsData): Promise<void> {
           return;
         }
         audioTracks.setTracks(info.options, info.selectedId, info.select);
+      },
+      onSubtitleTracks: (info) => {
+        log.info("subtitle", "subtitle tracks published to player", {
+          count: info.options.length,
+          selectedId: info.selectedId,
+          options: info.options,
+        });
+        playerUi.setSubtitleTracks(info);
       },
     }).catch((err) => {
       log.error("view", "Matroska playback failed", {
