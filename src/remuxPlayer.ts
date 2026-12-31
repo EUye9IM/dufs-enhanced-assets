@@ -1,3 +1,4 @@
+import type { AudioTrackOption, AudioTracksInfo } from "./audioTracks.ts";
 import { ByteRangeCache } from "./byteCache.ts";
 import { log } from "./logger.ts";
 import { PlaybackBuffer, type TimeRange } from "./playbackBuffer.ts";
@@ -357,6 +358,30 @@ class MseAppender {
     });
   }
 
+  changeType(mimeType: string): void {
+    if (this.failed) throw this.failed;
+    if (this.appending || this.queue.length > 0) {
+      throw new Error("Cannot change SourceBuffer type while an operation is pending");
+    }
+    const changeType = (this.sourceBuffer as SourceBuffer & { changeType?: (type: string) => void }).changeType;
+    if (typeof changeType !== "function") {
+      throw new Error("SourceBuffer.changeType is not supported");
+    }
+    log.info("mse", "change SourceBuffer type", {
+      to: mimeType,
+      buffered: this.buffered(),
+      readyState: this.mediaSource.readyState,
+    });
+    try {
+      changeType.call(this.sourceBuffer, mimeType);
+    } catch (err) {
+      log.error("mse", "change SourceBuffer type failed", { mimeType, error: err });
+      this.fail(err instanceof Error ? err : new Error(String(err)));
+      throw this.failed;
+    }
+    log.info("mse", "SourceBuffer type changed", { mimeType, readyState: this.mediaSource.readyState });
+  }
+
   enqueue(data: Bytes): void {
     if (this.failed) throw this.failed;
     if (!data.length) return;
@@ -496,6 +521,15 @@ export function aacCodecString(extra: Bytes | null): string {
   return `mp4a.40.${objectType || 2}`;
 }
 
+export function audioCodecString(codecName: string, extra: Bytes | null): string | null {
+  if (codecName === "aac") return aacCodecString(extra);
+  if (codecName === "opus") return "opus";
+  if (codecName === "flac") return "flac";
+  if (codecName === "mp3") return "mp4a.40.34";
+  if (codecName === "alac") return "alac";
+  return null;
+}
+
 async function mseCodecString(libav: LibAVInstance, stream: any): Promise<string | null> {
   const name = await libav.avcodec_get_name(stream.codec_id);
   const extra = await extradataOf(libav, stream.codecpar);
@@ -507,8 +541,7 @@ async function mseCodecString(libav: LibAVInstance, stream: any): Promise<string
   }
 
   if (stream.codec_type === libav.AVMEDIA_TYPE_AUDIO) {
-    if (name === "aac") return aacCodecString(extra);
-    return null;
+    return audioCodecString(name, extra);
   }
 
   return null;
@@ -569,6 +602,10 @@ interface SelectedStream {
   type: "video" | "audio";
 }
 
+function selectedMimeType(selected: SelectedStream[]): string {
+  return `${selected.some((entry) => entry.type === "video") ? "video" : "audio"}/mp4; codecs="${selected.map((entry) => entry.codec).join(",")}"`;
+}
+
 function batchTiming(packets: any[], selected: SelectedStream[]): TimeRange | null {
   let start = Infinity;
   let end = -Infinity;
@@ -589,6 +626,7 @@ function batchTiming(packets: any[], selected: SelectedStream[]): TimeRange | nu
 
 export interface RemuxCallbacks {
   onStatus?: (text: string | null) => void;
+  onAudioTracks?: (info: AudioTracksInfo) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -642,7 +680,6 @@ export async function startMatroskaPlayback(
   let oc = 0;
   let pb = 0;
   let pkt = 0;
-  let audioTrack: any = null;
   const subtitleTracks: { stream: any; track: TextTrack; codecName: string }[] = [];
   const seenCues = new Set<string>();
 
@@ -735,16 +772,16 @@ export async function startMatroskaPlayback(
     );
     log.info("demux", "demuxer opened", { ms: Date.now() - demuxStarted, streams: streamSummaries });
 
-    const videoStream = streams.find((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_VIDEO);
-    audioTrack = streams.find((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
+    const videoStream = streams.find((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
+    const audioStreams = streams.filter((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_AUDIO);
     const subtitleStreams = streams.filter((stream: any) => stream.codec_type === libav.AVMEDIA_TYPE_SUBTITLE);
     log.debug("demux", "stream candidates", {
       videoIndex: videoStream?.index ?? null,
-      audioIndex: audioTrack?.index ?? null,
+      audioIndexes: audioStreams.map((stream: any) => stream.index),
       subtitleIndexes: subtitleStreams.map((stream: any) => stream.index),
     });
 
-    if (!videoStream && !audioTrack) {
+    if (!videoStream && audioStreams.length === 0) {
       log.error("demux", "no playable video or audio stream", { streams: streamSummaries });
       throw new Error("No playable video or audio stream found");
     }
@@ -763,29 +800,92 @@ export async function startMatroskaPlayback(
       });
     }
 
-    let audioCodec: string | null = null;
-    if (audioTrack) {
-      const name = await libav.avcodec_get_name(audioTrack.codec_id);
-      audioCodec = await mseCodecString(libav, audioTrack);
-      if (!audioCodec) {
-        log.warn("remux", "dropping unsupported audio track", {
-          index: audioTrack.index,
-          codec: name,
-          codecId: audioTrack.codec_id,
-        });
-        audioTrack = null;
-      } else {
-        log.info("remux", "audio codec selected", {
-          index: audioTrack.index,
-          codec: name,
-          mseCodec: audioCodec,
+    const audioMimeType = (mseCodec: string): string =>
+      videoCodec ? `video/mp4; codecs="${videoCodec},${mseCodec}"` : `audio/mp4; codecs="${mseCodec}"`;
+
+    const supportsChangeType =
+      typeof SourceBuffer !== "undefined" &&
+      typeof (SourceBuffer.prototype as SourceBuffer & { changeType?: unknown }).changeType === "function";
+    log.info("remux", "SourceBuffer.changeType availability", { supported: supportsChangeType });
+
+    const audioInfo = await Promise.all(
+      audioStreams.map(async (stream: any, i: number) => {
+        const codecName = String(await libav.avcodec_get_name(stream.codec_id)).toLowerCase();
+        const mseCodec = await mseCodecString(libav, stream);
+        const language = stream.metadata?.language || "";
+        const title = stream.metadata?.title || "";
+        let mimeSupported = false;
+        let reason = "";
+        if (!mseCodec) {
+          reason = "codec has no MSE codec string";
+        } else {
+          const mimeType = audioMimeType(mseCodec);
+          mimeSupported = MediaSource.isTypeSupported(mimeType);
+          if (!mimeSupported) reason = `MSE does not support ${mimeType}`;
+        }
+        return {
+          stream,
+          id: String(stream.index),
+          codecName,
+          mseCodec,
+          language,
+          labelBase: title || language || `Audio ${i + 1}`,
+          mimeSupported,
+          reason,
+        };
+      }),
+    );
+    const firstSupportedMseCodec = audioInfo.find((info) => info.mimeSupported)?.mseCodec ?? null;
+    const audioCandidates = audioInfo.map((info) => {
+      let supported = info.mimeSupported;
+      let reason = info.reason;
+      if (supported && !supportsChangeType && firstSupportedMseCodec && info.mseCodec !== firstSupportedMseCodec) {
+        supported = false;
+        reason = "SourceBuffer.changeType is unavailable";
+      }
+      const label = supported
+        ? `${info.labelBase} (${info.codecName.toUpperCase()})`
+        : `${info.labelBase} (${info.codecName.toUpperCase()}, unsupported)`;
+      log.info("remux", "audio track candidate", {
+        index: info.stream.index,
+        codec: info.codecName,
+        mseCodec: info.mseCodec,
+        supported,
+        reason: reason || undefined,
+        label,
+      });
+      if (!supported) {
+        log.warn("remux", "unsupported audio track will be disabled", {
+          index: info.stream.index,
+          codec: info.codecName,
+          reason: reason || undefined,
         });
       }
-    }
+      return { ...info, supported, reason, label };
+    });
+    const audioById = new Map(audioCandidates.map((candidate) => [candidate.id, candidate]));
+    let currentAudioId = audioCandidates.find((candidate) => candidate.supported)?.id ?? "";
 
-    const selected: SelectedStream[] = [];
-    if (videoStream && videoCodec) selected.push({ stream: videoStream, codec: videoCodec, type: "video" });
-    if (audioTrack && audioCodec) selected.push({ stream: audioTrack, codec: audioCodec, type: "audio" });
+    let selected: SelectedStream[] = [];
+    let outIndexByInput = new Map<number, number>();
+    let streamCtxs: [number, number, number][] = [];
+    let seekStream: any = videoStream;
+
+    const rebuildSelection = (audioId: string): void => {
+      selected = [];
+      if (videoStream && videoCodec) selected.push({ stream: videoStream, codec: videoCodec, type: "video" });
+      const audio = audioById.get(audioId);
+      if (audio && audio.supported && audio.mseCodec) {
+        selected.push({ stream: audio.stream, codec: audio.mseCodec, type: "audio" });
+      }
+      outIndexByInput = new Map(selected.map((entry, i) => [entry.stream.index, i]));
+      streamCtxs = selected.map(
+        (entry) => [entry.stream.codecpar, entry.stream.time_base_num, entry.stream.time_base_den] as [number, number, number],
+      );
+      seekStream = videoStream ?? audio?.stream ?? null;
+    };
+    rebuildSelection(currentAudioId);
+
     if (selected.length === 0) {
       log.error("remux", "no MSE-compatible stream found");
       throw new Error("No MSE-compatible stream found");
@@ -796,10 +896,16 @@ export async function startMatroskaPlayback(
         type: entry.type,
         codec: entry.codec,
       })),
-      audioDropped: audioTrack === null,
+      audioTracks: audioCandidates.map((candidate) => ({
+        index: candidate.stream.index,
+        codec: candidate.codecName,
+        mseCodec: candidate.mseCodec,
+        supported: candidate.supported,
+      })),
+      currentAudioId,
     });
 
-    const mimeType = `${selected.some((s) => s.type === "video") ? "video" : "audio"}/mp4; codecs="${selected.map((s) => s.codec).join(",")}"`;
+    const mimeType = selectedMimeType(selected);
     const mseSupported = MediaSource.isTypeSupported(mimeType);
     log.info("remux", "MSE mime type", { mimeType, supported: mseSupported });
     if (!mseSupported) {
@@ -808,7 +914,15 @@ export async function startMatroskaPlayback(
 
     const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
     log.info("mse", "SourceBuffer created", { mimeType, mode: sourceBuffer.mode });
+    const audioOptions: AudioTrackOption[] = audioCandidates.map((candidate) => ({
+      id: candidate.id,
+      label: candidate.label,
+      language: candidate.language,
+      codec: candidate.codecName,
+      supported: candidate.supported,
+    }));
     const appender = new MseAppender(mediaSource, sourceBuffer);
+    let currentMimeType = mimeType;
     const playbackBuffer = new PlaybackBuffer(appender, BUFFER_OPTIONS);
 
     // Create subtitle tracks before playback so Video.js can expose them in its menu.
@@ -837,12 +951,6 @@ export async function startMatroskaPlayback(
       subtitleTracks.push({ stream, track, codecName });
     }
 
-    const outIndexByInput = new Map<number, number>(
-      selected.map((entry, i) => [entry.stream.index, i]),
-    );
-    const streamCtxs = selected.map(
-      (entry) => [entry.stream.codecpar, entry.stream.time_base_num, entry.stream.time_base_den] as [number, number, number],
-    );
     const movflags = "+empty_moov+default_base_moof+frag_keyframe+separate_moof";
 
     let segmenter: Fmp4Segmenter | null = null;
@@ -856,6 +964,7 @@ export async function startMatroskaPlayback(
     let producedAny = false;
     let timelineOffset = 0;
     let restartNeedsOffset = true;
+    let pendingAudioSwitch: string | null = null;
 
     const onSegment = (segment: MediaSegment) => {
       setStatus(null);
@@ -968,6 +1077,46 @@ export async function startMatroskaPlayback(
       writeNativeTime(target);
     };
 
+    function selectAudioTrack(id: string): void {
+      const candidate = audioById.get(id);
+      if (!candidate) {
+        log.warn("audio", "ignoring unknown audio track selection", { id });
+        return;
+      }
+      if (!candidate.supported) {
+        log.warn("audio", "ignoring unsupported audio track selection", {
+          id,
+          codec: candidate.codecName,
+          reason: candidate.reason,
+        });
+        return;
+      }
+      if (id === currentAudioId) {
+        if (pendingAudioSwitch !== null) {
+          log.info("audio", "cancelled pending audio track switch", {
+            pending: pendingAudioSwitch,
+            current: currentAudioId,
+          });
+          pendingAudioSwitch = null;
+        } else {
+          log.debug("audio", "audio track already selected", { id });
+        }
+        return;
+      }
+      if (pendingAudioSwitch === id) {
+        log.debug("audio", "audio track switch already pending", { id });
+        return;
+      }
+      pendingAudioSwitch = id;
+      log.info("audio", "audio track switch requested", {
+        from: currentAudioId,
+        to: id,
+        codec: candidate.codecName,
+        label: candidate.label,
+        playhead: playhead(),
+      });
+    }
+
     if (nativeCurrentTime?.get && nativeCurrentTime.set) {
       log.debug("seek", "installing currentTime interception");
       Object.defineProperty(media, "currentTime", {
@@ -1036,7 +1185,6 @@ export async function startMatroskaPlayback(
       }
     }
 
-    const seekStream = videoStream ?? audioTrack;
     async function seekDemuxer(target: number): Promise<void> {
       if (!seekStream) {
         log.warn("seek", "no stream available for demuxer seek", { target });
@@ -1062,12 +1210,14 @@ export async function startMatroskaPlayback(
       log.info("seek", "demuxer seeked", { target, ticks, ret, ms: Date.now() - started });
     }
 
-    async function restartAt(target: number): Promise<void> {
+    async function restartAt(target: number, reason: "seek" | "audio-switch" = "seek"): Promise<void> {
       const started = Date.now();
       const bufferedBefore = playbackBuffer.buffered();
       const bytesBefore = playbackBuffer.bytesBuffered;
       log.info("seek", "restart playback at target", {
+        reason,
         target,
+        currentAudioId,
         bufferedBefore,
         bytesBefore,
         muxerGeneration,
@@ -1075,17 +1225,31 @@ export async function startMatroskaPlayback(
       await appender.drain();
       const stale = playbackBuffer.forgetAll();
       await closeMuxer();
+      rebuildSelection(currentAudioId);
+      const nextMimeType = selectedMimeType(selected);
+      const codecChanged = nextMimeType !== currentMimeType;
+      log.debug("seek", "enqueue stale range removals", { stale, codecChanged });
+      for (const range of stale) appender.enqueueRemove(range.start, range.end);
+      await appender.drain();
+      if (codecChanged) {
+        appender.changeType(nextMimeType);
+        currentMimeType = nextMimeType;
+      }
       eof = false;
       pendingTiming = null;
       await openMuxer();
-      log.debug("seek", "enqueue stale range removals", { stale });
-      for (const range of stale) appender.enqueueRemove(range.start, range.end);
-      await appender.drain();
       await seekDemuxer(target);
       restartNeedsOffset = true;
       playbackBuffer.setPlayhead(target);
       log.info("seek", "restart complete", {
+        reason,
         target,
+        currentAudioId,
+        selectedStreams: selected.map((entry) => ({
+          index: entry.stream.index,
+          type: entry.type,
+          codec: entry.codec,
+        })),
         staleRanges: stale.length,
         ms: Date.now() - started,
       });
@@ -1123,6 +1287,7 @@ export async function startMatroskaPlayback(
       for (;;) {
         if (media.error) return;
         if (seekTarget !== null && !seekRestarted) return;
+        if (pendingAudioSwitch !== null) return;
         playbackBuffer.setPlayhead(playhead());
         if (playbackBuffer.shouldProduce()) {
           if (waitingForRoom) {
@@ -1154,6 +1319,15 @@ export async function startMatroskaPlayback(
     await openMuxer();
     pkt = await libav.av_packet_alloc();
 
+    if (callbacks.onAudioTracks) {
+      log.info("audio", "publishing audio track list", {
+        count: audioOptions.length,
+        selectedId: currentAudioId,
+        options: audioOptions,
+      });
+      callbacks.onAudioTracks({ options: audioOptions, selectedId: currentAudioId, select: selectAudioTrack });
+    }
+
     setStatus("Buffering…");
     log.info("remux", "producer loop started", { url, size });
 
@@ -1161,6 +1335,41 @@ export async function startMatroskaPlayback(
       if (media.error) {
         log.error("remux", "media element error", { error: mediaErrorInfo(media) });
         throw new Error("Media element error");
+      }
+
+      if (pendingAudioSwitch !== null) {
+        const nextId = pendingAudioSwitch;
+        pendingAudioSwitch = null;
+        if (nextId !== currentAudioId) {
+          const candidate = audioById.get(nextId);
+          if (candidate && candidate.supported) {
+            const target: number = seekTarget ?? readNativeTime();
+            log.info("audio", "switching audio track", {
+              from: currentAudioId,
+              to: nextId,
+              codec: candidate.codecName,
+              label: candidate.label,
+              target,
+              buffered: playbackBuffer.buffered(),
+              bytesBuffered: playbackBuffer.bytesBuffered,
+            });
+            currentAudioId = nextId;
+            seekTarget = target;
+            seekRestarted = false;
+            await restartAt(target, "audio-switch");
+            if (seekTarget === target) seekRestarted = true;
+            log.info("audio", "audio track switch restart complete", {
+              currentAudioId,
+              target,
+              selectedStreams: selected.map((entry) => ({
+                index: entry.stream.index,
+                type: entry.type,
+                codec: entry.codec,
+              })),
+            });
+            continue;
+          }
+        }
       }
 
       if (seekTarget !== null) {

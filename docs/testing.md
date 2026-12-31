@@ -26,6 +26,7 @@ bun test
 
 - `tests/utils.test.ts`：路径/扩展名/媒体判断/大小/时间/base64 工具函数
 - `tests/logger.test.ts`：日志级别过滤、时间戳与结构化数据格式、环形缓冲裁剪、`setLevel`
+- `tests/audioTracks.test.ts`：音轨列表初始化、切换通知、不支持音轨不可启用、重复选择无操作
 - `tests/byteCache.test.ts`：字节区间缓存命中/合并/逐出/超限直读/EOF 短读/并发串行化
 - `tests/playbackBuffer.test.ts`：高水位与字节上限、缓冲回收与保留窗口、`forgetRange` 字节折算
 - `tests/remuxPlayer.test.ts`：
@@ -109,6 +110,24 @@ ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
 
 同理可以生成带 ASS 字幕轨的 MKV（把 `.srt` 换成 `.ass`，`-c:s ass`）。
 
+生成带 AAC/Opus/FLAC/AC3 音轨的多编码 MKV（用于验证音轨菜单、置灰和跨编码切换）：
+
+```bash
+ffmpeg -y -f lavfi -i testsrc=duration=20:size=320x180:rate=15 \
+  -f lavfi -i sine=frequency=440:duration=20 \
+  -f lavfi -i sine=frequency=660:duration=20 \
+  -f lavfi -i sine=frequency=880:duration=20 \
+  -f lavfi -i sine=frequency=220:duration=20 \
+  -map 0:v -map 1:a -map 2:a -map 3:a -map 4:a \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+  -c:a:0 aac -c:a:1 libopus -c:a:2 flac -c:a:3 ac3 \
+  -metadata:s:a:0 language=eng -metadata:s:a:0 title="English AAC" \
+  -metadata:s:a:1 language=jpn -metadata:s:a:1 title="Japanese Opus" \
+  -metadata:s:a:2 language=fra -metadata:s:a:2 title="French FLAC" \
+  -metadata:s:a:3 language=deu -metadata:s:a:3 title="German AC3" \
+  /tmp/multi-codec.mkv
+```
+
 ### 检查步骤
 
 1. 把夹具放进 dufs 根目录，启动 dufs 并指向 `dist`。
@@ -137,5 +156,11 @@ ffmpeg -y -f lavfi -i testsrc2=size=320x180:rate=25 \
     `?view&log=debug`）后确认日志带 `[dufs 时间 +相对时间] LEVEL [tag]` 前缀，且覆盖 Range
     请求、MSE append、缓冲回收和 seek 阶段；在控制台执行 `dufsLog.dump()` 或
     `await dufsLog.copy()` 可导出最近 5000 条日志；加 `log=info` 可降低输出量。
+11. 打开多编码 MKV（`multi-codec.mkv?view`）：
+    - Settings → Audio 中显示四条音轨，AAC/Opus/FLAC 可选（需浏览器支持对应 codec string），
+      AC3 置灰且点击无效；
+    - 播放中依次切换到 Opus、FLAC、AAC，日志出现 `audio track switch requested` /
+      `change SourceBuffer type`，`currentTime` 继续推进、未暂停、无 `video.error`，选中状态同步；
+    - 字幕菜单和其他行为不受影响。
 
 E2E 会依次尝试 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 加载 Video.js；离线环境按 `docs/deploy.md` 放置同源镜像。

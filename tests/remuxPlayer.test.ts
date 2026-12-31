@@ -3,6 +3,7 @@ import {
   Fmp4Segmenter,
   type MediaSegment,
   aacCodecString,
+  audioCodecString,
   avcCodecString,
   decodeSubtitleText,
 } from "../src/remuxPlayer.ts";
@@ -157,6 +158,16 @@ describe("MSE codec strings", () => {
     expect(aacCodecString(null)).toBe("mp4a.40.2");
     // objectType 5 (HE-AAC SBR) = 5 << 3 = 0x28
     expect(aacCodecString(new Uint8Array([0x28, 0x00]))).toBe("mp4a.40.5");
+  });
+
+  test("audioCodecString maps MP4 audio codecs for browser capability checks", () => {
+    expect(audioCodecString("aac", null)).toBe("mp4a.40.2");
+    expect(audioCodecString("opus", null)).toBe("opus");
+    expect(audioCodecString("flac", null)).toBe("flac");
+    expect(audioCodecString("mp3", null)).toBe("mp4a.40.34");
+    expect(audioCodecString("alac", null)).toBe("alac");
+    expect(audioCodecString("ac3", null)).toBeNull();
+    expect(audioCodecString("unknown", null)).toBeNull();
   });
 });
 

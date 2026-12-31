@@ -16,8 +16,8 @@
    - `<video>` 使用浏览器正常媒体管线解码 fMP4——是否硬件解码由浏览器决定，
      **不依赖 WebCodecs，也不要求 HTTPS**。
 
-  文件可播放性受 MSE 和浏览器支持范围限制。已实测 H.264 视频 + AAC 音频；不支持的音轨会
-  带控制台警告丢弃，不支持的视频编码会报错。
+  文件可播放性受 MSE 和浏览器支持范围限制。已实测 H.264 视频 + AAC/Opus/FLAC 音频；不支持
+  的音频编码会在 Audio 菜单中置灰，不支持的视频编码会报错。
 
 ## 缓冲与 seek
 
@@ -45,6 +45,23 @@ seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
   解析失败时退回用当前批次输入包的 PTS 估算，仅影响字节回收估算，不影响可 seek 范围（以 MSE
   `buffered` 为准）。
 
+## 音轨选择
+
+Matroska 播放路径会列出所有音频流，并通过 Video.js 默认界面 Settings → Audio 菜单提供选择：
+
+- 每条音轨按 `title` / `language` 生成名称，并附带编码名；第一个可播放音轨默认选中。
+- codec string 支持 AAC（`mp4a.40.*`）、Opus、FLAC、MP3（`mp4a.40.34`）和 ALAC；最终是否可播
+  由 `MediaSource.isTypeSupported()` 决定。libav MP4 muxer 当前可写入这些编码；AC3/EAC3 因
+  `empty_moov` 写入失败暂未映射。
+- 编码没有 MSE codec string、或 `MediaSource.isTypeSupported()` 返回 false 的音轨保留在菜单中，
+  但标记为 `unsupported`、置灰并禁止点击。
+- 切换不同 codec string 的音轨时调用 `SourceBuffer.changeType(newMimeType)`（在清空缓冲并
+  drain 之后）；浏览器不支持 `changeType` 时，codec 与当前 `SourceBuffer` 不同的音轨会置灰。
+- 切换音轨采用与未缓冲 seek 相同的方式：清空 MSE 缓冲，释放旧 muxer，按新音轨重建选中的
+  stream 列表并重新打开 muxer，seek 到当前播放位置后继续生产；播放位置、播放/暂停状态不变，
+  但会短暂停顿并丢失已缓冲数据。
+- 字幕轨不受影响，重新解封装时的 cue 由去重表跳过。
+
 ## 字幕
 
 字幕流不会封装进 fMP4。前端从 Matroska demuxer 读取文本字幕包，挂到 `<video>` 的原生
@@ -64,7 +81,7 @@ seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
   早期日志时应在加载页面时带 `log` 参数。
 - 日志覆盖页面初始化、Video.js 各 CDN 源尝试、`HEAD`/Range 请求、字节缓存命中与逐出、demuxer
   流信息与编解码器选择、MSE `mimeType`/`SourceBuffer` 操作、fMP4 分片、缓冲决策与回收、seek
-  各阶段、字幕 cue 去重、媒体元素事件，以及全局 `error` / `unhandledrejection`。
+  各阶段、字幕 cue 去重、音轨探测与切换、媒体元素事件，以及全局 `error` / `unhandledrejection`。
 - 最近 5000 条日志保存在内存中，通过 `window.dufsLog` 访问：
   - `dufsLog.dump()` 返回完整文本
   - `await dufsLog.copy()` 复制到剪贴板
@@ -78,7 +95,9 @@ seek 时前端接管 `<video>` / `<audio>` 的 `currentTime` 赋值：
 ## 当前限制
 
 - 缓冲范围外的 seek 会丢弃已缓冲数据并从目标前的关键帧重新解封装，回看旧位置需要重新读取。
-- 只选择第一条视频轨和第一条音频轨；不支持多音轨切换。
+- 视频轨只选择第一条，不支持多视频轨切换。
+- 音频编码白名单为 AAC/Opus/FLAC/MP3/ALAC，实际能否播放由浏览器裁决；AC3/EAC3 尚未映射。
+  `.mka` 纯音频文件使用的 Video.js audio preset 没有 Audio 菜单，暂不显示音轨选择界面。
 - 只提取文本字幕（SRT/ASS/SSA/WebVTT 包），并降级为纯文本。
 - MSE 分片器会忽略 `mfra`/索引 box。
 - Video.js 依次从 `cdn.jsdelivr.net`、`unpkg.com` 和同源 `videojs/` 镜像加载，客户端至少能访问其中一个。
