@@ -82,6 +82,16 @@ function hideElement(element: HTMLElement): void {
   if (element.style.display !== "none") element.style.display = "none";
 }
 
+function fixSpeedMenuHeight(menu: HTMLElement | null): void {
+  if (!menu) return;
+  const maxHeight = "min(var(--media-menu-available-height, 260px), 260px)";
+  if (menu.style.maxHeight !== maxHeight) menu.style.maxHeight = maxHeight;
+  const content = menu.querySelector<HTMLElement>("media-menu-content");
+  if (!content) return;
+  const contentMaxHeight = "calc(min(var(--media-menu-available-height, 260px), 260px) - 8px)";
+  if (content.style.maxHeight !== contentMaxHeight) content.style.maxHeight = contentMaxHeight;
+}
+
 function ensureVideoSpeedUi(shadow: ShadowRoot, media: HTMLMediaElement): void {
   if (shadow.getElementById("dufs-speed-menu")) return;
   const settingsButton = shadow.querySelector<HTMLElement>(".media-settings-menu-trigger");
@@ -119,6 +129,7 @@ function ensureVideoSpeedUi(shadow: ShadowRoot, media: HTMLMediaElement): void {
 
   settingsButton.before(button);
   button.after(menu);
+  fixSpeedMenuHeight(menu);
   media.addEventListener("ratechange", () => {
     value.textContent = `${media.playbackRate}×`;
   });
@@ -133,6 +144,7 @@ function ensureAudioSpeedUi(shadow: ShadowRoot): void {
   if (group.getAttribute("rates") !== PLAYBACK_RATES) group.setAttribute("rates", PLAYBACK_RATES);
   if (group.rates !== PLAYBACK_RATES) group.rates = PLAYBACK_RATES;
   group.requestUpdate?.();
+  fixSpeedMenuHeight(group.closest<HTMLElement>("media-menu"));
 }
 
 function ensureVideoSettingsUi(shadow: ShadowRoot): void {
@@ -333,7 +345,9 @@ export function installPlayerUi(
       ensureAudioSettingsUi(root);
       syncAudioMenuItems(root, audioTracks);
     } else {
-      for (const button of root.querySelectorAll<HTMLElement>("media-captions-button")) {
+      for (const button of root.querySelectorAll<HTMLElement>(
+        "media-captions-button, media-cast-button",
+      )) {
         hideElement(button);
         if (button.id) {
           for (const tooltip of root.querySelectorAll<HTMLElement>(
