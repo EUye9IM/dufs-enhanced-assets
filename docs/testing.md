@@ -31,6 +31,7 @@ bun test
   default 回退/Off、忽略不支持轨道、Video.js track id 生成
 - `tests/byteCache.test.ts`：字节区间缓存命中/合并/逐出/超限直读/EOF 短读/并发串行化
 - `tests/playbackBuffer.test.ts`：高水位与字节上限、缓冲回收与保留窗口、`forgetRange` 字节折算
+- `tests/packetTiming.test.ts`：libav.js 32 位拆分时间戳读写、缺失 DTS/PTS/duration 的补齐与单调性
 - `tests/remuxPlayer.test.ts`：
   - `Fmp4Segmenter` 的 init segment 与 `moof+mdat` 分片、跨 chunk 缓冲、非法 box
   - 从 `moof` 的 `tfdt`/`tfhd`/`trun` 解析分片时间范围，以及无法解析时返回空时间

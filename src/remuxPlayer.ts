@@ -1,6 +1,12 @@
 import type { AudioTrackOption, AudioTracksInfo } from "./audioTracks.ts";
 import { ByteRangeCache } from "./byteCache.ts";
 import { log } from "./logger.ts";
+import {
+  createPacketTimestampState,
+  normalizePacketTimestamps,
+  readPacketTimestamp,
+  type PacketTimestampState,
+} from "./packetTiming.ts";
 import { PlaybackBuffer, type TimeRange } from "./playbackBuffer.ts";
 import {
   selectDefaultSubtitleTrack,
@@ -619,10 +625,10 @@ function batchTiming(packets: any[], selected: SelectedStream[]): TimeRange | nu
     const entry = selected[packet.stream_index];
     if (!entry) continue;
     const timeBase = entry.stream.time_base_num / entry.stream.time_base_den;
-    const pts = packet.pts ?? packet.dts;
-    if (pts === undefined || pts === null) continue;
+    const pts = readPacketTimestamp(packet.pts, packet.ptoshi) ?? readPacketTimestamp(packet.dts, packet.dtshi);
+    if (pts === null) continue;
     const begin = Math.max(0, pts * timeBase);
-    const duration = (packet.duration ?? 0) * timeBase;
+    const duration = (readPacketTimestamp(packet.duration, packet.durationhi) ?? 0) * timeBase;
     start = Math.min(start, begin);
     end = Math.max(end, begin + Math.max(duration, 0));
   }
@@ -877,7 +883,6 @@ export async function startMatroskaPlayback(
 
     let selected: SelectedStream[] = [];
     let outIndexByInput = new Map<number, number>();
-    let streamCtxs: [number, number, number][] = [];
     let seekStream: any = videoStream;
 
     const rebuildSelection = (audioId: string): void => {
@@ -888,9 +893,6 @@ export async function startMatroskaPlayback(
         selected.push({ stream: audio.stream, codec: audio.mseCodec, type: "audio" });
       }
       outIndexByInput = new Map(selected.map((entry, i) => [entry.stream.index, i]));
-      streamCtxs = selected.map(
-        (entry) => [entry.stream.codecpar, entry.stream.time_base_num, entry.stream.time_base_den] as [number, number, number],
-      );
       seekStream = videoStream ?? audio?.stream ?? null;
     };
     rebuildSelection(currentAudioId);
@@ -1011,6 +1013,7 @@ export async function startMatroskaPlayback(
     let timelineOffset = 0;
     let restartNeedsOffset = true;
     let pendingAudioSwitch: string | null = null;
+    const packetTimestampStates = new Map<number, PacketTimestampState>();
 
     const onSegment = (segment: MediaSegment) => {
       setStatus(null);
@@ -1179,21 +1182,58 @@ export async function startMatroskaPlayback(
       log.warn("seek", "currentTime descriptor unavailable; seek interception disabled");
     }
 
+    const audioFrameSizes: Record<string, number> = {
+      aac: 1024,
+      opus: 960,
+      flac: 4608,
+      mp3: 1152,
+      alac: 4096,
+    };
+
     async function openMuxer(): Promise<void> {
       muxerFilename = `output-${++muxerGeneration}.mp4`;
       log.info("muxer", "open", {
         generation: muxerGeneration,
         filename: muxerFilename,
-        streamCount: streamCtxs.length,
+        streamCount: selected.length,
         movflags,
       });
       const started = Date.now();
-      const result = await libav.ff_init_muxer(
-        { filename: muxerFilename, format_name: "mp4", open: true, device: true, codecpars: true },
-        streamCtxs,
-      );
-      oc = result[0];
-      pb = result[2];
+      const streamContexts: [number, number, number][] = [];
+      const allocatedContexts: number[] = [];
+      try {
+        for (const entry of selected) {
+          const ctx = await libav.avcodec_alloc_context3(0);
+          if (!ctx) throw new Error("Failed to allocate codec context");
+          allocatedContexts.push(ctx);
+          const copyResult = await libav.avcodec_parameters_to_context(ctx, entry.stream.codecpar);
+          if (copyResult < 0) throw new Error(`Failed to copy codec parameters (${copyResult})`);
+          if (entry.type === "audio") {
+            const codecName = String(await libav.avcodec_get_name(entry.stream.codec_id)).toLowerCase();
+            const currentFrameSize = await libav.AVCodecContext_frame_size(ctx);
+            if (!currentFrameSize || currentFrameSize <= 0) {
+              const frameSize = audioFrameSizes[codecName] ?? 1024;
+              await libav.AVCodecContext_frame_size_s(ctx, frameSize);
+              log.debug("muxer", "set audio codec frame size", { codec: codecName, frameSize });
+            }
+          }
+          streamContexts.push([ctx, entry.stream.time_base_num, entry.stream.time_base_den]);
+        }
+        const result = await libav.ff_init_muxer(
+          { filename: muxerFilename, format_name: "mp4", open: true, device: true, codecpars: false },
+          streamContexts,
+        );
+        oc = result[0];
+        pb = result[2];
+      } finally {
+        for (const ctx of allocatedContexts) {
+          try {
+            await libav.avcodec_free_context_js(ctx);
+          } catch (err) {
+            log.debug("muxer", "avcodec_free_context_js failed", { error: err });
+          }
+        }
+      }
       log.debug("muxer", "muxer context created", { oc, pb, ms: Date.now() - started });
       segmenter = new Fmp4Segmenter(onSegment);
       libav.onwrite = (_name: string, _position: number, buffer: Uint8Array) => {
@@ -1283,6 +1323,7 @@ export async function startMatroskaPlayback(
       }
       eof = false;
       pendingTiming = null;
+      packetTimestampStates.clear();
       await openMuxer();
       await seekDemuxer(target);
       restartNeedsOffset = true;
@@ -1483,8 +1524,9 @@ export async function startMatroskaPlayback(
               log.debug("subtitle", "empty cue text skipped", { streamIndex: inputIndex, pts: packet.pts });
               continue;
             }
-            const start = Math.max(0, (packet.pts ?? 0) * timeBase);
-            const duration = (packet.duration ?? 0) * timeBase;
+            const pts = readPacketTimestamp(packet.pts, packet.ptoshi) ?? readPacketTimestamp(packet.dts, packet.dtshi) ?? 0;
+            const start = Math.max(0, pts * timeBase);
+            const duration = (readPacketTimestamp(packet.duration, packet.durationhi) ?? 0) * timeBase;
             const end = start + (duration > 0 ? duration : 3);
             const key = `${subTrack.stream.index}|${start.toFixed(3)}|${end.toFixed(3)}|${text}`;
             if (seenCues.has(key)) {
@@ -1508,6 +1550,12 @@ export async function startMatroskaPlayback(
         if (outputIndex === undefined) continue;
         for (const packet of batch) {
           packet.stream_index = outputIndex;
+          let timestampState = packetTimestampStates.get(outputIndex);
+          if (!timestampState) {
+            timestampState = createPacketTimestampState();
+            packetTimestampStates.set(outputIndex, timestampState);
+          }
+          normalizePacketTimestamps(packet, timestampState);
           outPackets.push(packet);
         }
       }
